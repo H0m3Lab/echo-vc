@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Echo-VC · Voices</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" type="image/svg+xml" href="logo.svg">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+</head>
+<body>
+<main>
+  <div class="nav"><a href="./">Create</a> · <b>Voices</b> · <a href="history.html">History</a> · <button class="link" id="signout">Sign out</button></div>
+  <h1>Voices</h1>
+  <p class="sub">A voice is made from a few clear recordings of one person speaking. Echo-VC picks a short part of
+    them to copy; you can listen to it and change it.</p>
+
+  <div class="card">
+    <h2>New voice</h2>
+    <form id="nf" novalidate>
+      <input id="vname" placeholder="Name, e.g. My voice" maxlength="60" autocomplete="off" aria-label="Name of the voice" aria-describedby="nmsg">
+      <label class="check"><input type="checkbox" id="consent" aria-describedby="nmsg"> <span id="ctext">This is my own voice, or the speaker has given me permission to clone it.</span></label>
+      <button class="primary" id="nadd">Create voice</button>
+    </form>
+    <p id="nmsg" class="msg" role="alert"></p>
+  </div>
+
+  <div id="notes" aria-live="polite"></div>
+  <div id="list"></div>
+  <h2 id="binh" hidden>Bin</h2>
+  <p class="hint" id="binhint" hidden></p>
+  <div id="bin"></div>
+  <footer id="foot"></footer>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const len = s => s >= 60 ? `${Math.floor(s/60)} min ${Math.round(s%60)} s` : `${Math.round(s)} s`;
+let limits = {upload_mb: 200, clip_minutes: 30}, binDays = 30;
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {...opts, headers: {...(opts.headers || {}), "X-Echo-VC": "1"}});
+  if (r.status === 401) { location.href = "login"; throw new Error("Signed out"); }
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || `Error ${r.status}`);
+  return body;
+}
+$("#signout").onclick = async () => { await fetch("api/logout", {method:"POST", headers:{"X-Echo-VC":"1"}}).catch(() => {}); location.href = "login"; };
+function note(text, cls) { const d = document.createElement("div"); d.className = "note " + cls; d.textContent = text; $("#notes").prepend(d); setTimeout(() => d.remove(), 30000); }
+
+// Upload with a progress bar (fetch can't report upload progress): raw body, original name in X-File-Name.
+function upload(url, file, bar) {
+  return new Promise((ok, bad) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", url); x.setRequestHeader("X-Echo-VC", "1"); x.setRequestHeader("X-File-Name", encodeURIComponent(file.name));
+    x.upload.onprogress = e => { if (e.lengthComputable && bar) bar.style.width = Math.max(2, e.loaded / e.total * 100) + "%"; };
+    x.onload = () => { let b = {}; try { b = JSON.parse(x.responseText); } catch (e) {}
+      if (x.status === 401) location.href = "login";
+      x.status < 300 ? ok(b) : bad(new Error(b.detail || `Error ${x.status}`)); };
+    x.onerror = () => bad(new Error("The upload was interrupted."));
+    x.send(file);
+  });
+}
+
+const MOODS = [["teaching", "Teaching"], ["excited", "Excited"], ["question", "Question"], ["serious", "Serious"],
+               ["story", "Story"], ["preaching", "Preaching"]];
+const MSTATE = {ready: "Ready", preparing: "Getting ready…", failed: "Needs attention"};
+// one row per mood: which recording it copies, a player, and its words (calm = the reference part above)
+function moodBox(v) {
+  if (!v.ref) return "";
+  const vid = esc(v.id);
+  const rows = MOODS.map(([m, label]) => {
+    const md = (v.moods || {})[m];
+    const opts = `<option value="">No recording</option>` + v.clips.map(c => `<option value="${esc(c.id)}" ${md && md.clip === c.id ? "selected" : ""}>${esc(c.name)}</option>`).join("");
+    return `<div class="moodrow"><div class="mname">${label}<div class="meta">${md ? esc(MSTATE[md.state] || md.state) : "Not set"}</div></div>
+      <div><div class="row2"><select id="mc-${vid}-${m}" aria-label="${label} recording">${opts}</select>
+        <button class="del" data-setmood="${m}" data-v="${vid}">Apply</button></div>
+        ${md && md.error ? `<p class="msg">${esc(md.error)}</p>` : ""}
+        ${md && md.audio ? `<audio controls preload="none" src="api/voices/${vid}/reference.wav?mood=${m}&t=${esc(md.clip)}"></audio>
+        <textarea id="mt-${vid}-${m}" rows="2" maxlength="2000" aria-label="What is said in the ${label} part" ${md.text == null ? 'placeholder="Being written down…"' : ""}>${esc(md.text || "")}</textarea>
+        <button class="del" data-savemood="${m}" data-v="${vid}">Save words</button>` : ""}</div></div>`;
+  }).join("");
+  return `<details class="moodbox"><summary>Moods: ${Object.values(v.moods || {}).filter(x => x.state === "ready").length} of ${MOODS.length} set</summary>
+    <p class="hint">A mood is a recording of you reading in that mood. In the text, a tag like [excited] reads the
+      rest of that paragraph in it. A recording whose file name is a mood (e.g. "Excited.wav") is used for it when you add it.
+      The reference part above is the Calm mood.</p>${rows}</details>`;
+}
+
+const STATE = {empty: "Add a recording to start", preparing: "Getting ready: writing down what is said in the reference part…",
+               ready: "Ready", failed: "Needs attention"};
+function voiceCard(v) {
+  const ref = v.ref;
+  const clips = v.clips.map(c => `<li>${esc(c.name)} · ${len(c.seconds)}
+      ${ref && ref.clip === c.id ? '<span class="meta"> (reference)</span>' : `<button class="del" data-delclip="${esc(c.id)}" data-v="${esc(v.id)}" aria-label="Remove recording ${esc(c.name)}">Remove</button>`}</li>`).join("");
+  const refBox = ref ? `
+    <div class="ref">
+      <div class="meta">Reference part (what the voice copies): ${len(ref.start)} – ${len(ref.end)} of
+        ${esc((v.clips.find(c => c.id === ref.clip) || {}).name || "a recording")}</div>
+      <audio controls preload="none" src="api/voices/${esc(v.id)}/reference.wav?t=${esc(ref.start)}-${esc(ref.end)}"></audio>
+      <label class="block" for="rt-${esc(v.id)}">What is said in it (fix any wrong word: the voice copies better)</label>
+      <textarea id="rt-${esc(v.id)}" rows="3" maxlength="2000" ${ref.text == null ? 'placeholder="Being written down…"' : ""}>${esc(ref.text || "")}</textarea>
+      <button class="del" data-savetext="${esc(v.id)}">Save words</button>
+      <details><summary>Advanced: use a different part</summary>
+        <div class="row2">
+          <select id="rc-${esc(v.id)}" aria-label="Recording">${v.clips.map(c => `<option value="${esc(c.id)}" ${c.id === ref.clip ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select>
+          <label>Start at <input id="rs-${esc(v.id)}" size="6" value="${esc(ref.start)}" aria-label="Start in seconds"> s</label>
+          <button class="del" data-setref="${esc(v.id)}">Use this part</button>
+        </div>
+        <p class="hint">Echo-VC takes 6–15 seconds from there, ending at a pause.</p>
+      </details>
+    </div>` : "";
+  return `<div class="card voice" id="v-${esc(v.id)}">
+    <div class="row"><div><h3>${esc(v.name)}</h3>
+      <div class="stage ${v.state === "ready" ? "done" : v.state === "failed" ? "failed" : ""}">${esc(STATE[v.state] || v.state)}${v.error ? ": " + esc(v.error) : ""}</div></div>
+      <button class="del" data-bin="${esc(v.id)}" aria-label="Delete voice ${esc(v.name)}">Delete</button></div>
+    <div class="confirm" id="cf-${esc(v.id)}" hidden>
+      <p>Move <b>${esc(v.name)}</b> to the bin? It stays there ${binDays} days (you can restore it), then it is removed.
+        Server backups may keep copies longer.</p>
+      <button class="del" data-binyes="${esc(v.id)}">Move to bin</button> <button class="del" data-nowyes="${esc(v.id)}">Delete now, for good</button>
+      <button class="del" data-cancel="${esc(v.id)}">Keep it</button></div>
+    <ul class="clips">${clips}</ul>
+    <div class="up"><label class="filebtn">Add a recording<input type="file" accept="audio/*,.mp3,.wav,.m4a,.flac,.ogg,.webm" data-up="${esc(v.id)}" class="sr" multiple></label>
+      <span class="hint">MP3, WAV, M4A, FLAC, OGG or WebM · 3 seconds to ${limits.clip_minutes} minutes · up to ${limits.upload_mb} MB.
+        Clear speech, one person, no music.</span>
+      <div class="bar" hidden><i class="pct" style="width:2%"></i></div></div>
+    ${refBox}
+    ${moodBox(v)}
+  </div>`;
+}
+
+let lastKey = "";
+async function load(force) {
+  const list = await api("api/voices");
+  const key = JSON.stringify(list);
+  if (!force && key === lastKey) return list; lastKey = key;
+  const live = list.filter(v => !v.deleted), bin = list.filter(v => v.deleted);
+  // never redraw over what the owner is doing: focus in a card, an unsaved text edit, an open delete question
+  const a = document.activeElement, inList = a && a !== document.body && $("#list").contains(a);
+  const unsaved = [...document.querySelectorAll("#list textarea")].some(t => t.value !== t.defaultValue);
+  const asking = document.querySelector("#list .confirm:not([hidden])");
+  if (!force && (inList || unsaved || asking)) { lastKey = ""; return list; }
+  const open = [...document.querySelectorAll("#list details[open]")].map(d => [d.closest(".card")?.id, d.className]);
+  $("#list").innerHTML = live.length ? live.map(voiceCard).join("") : '<div class="card empty">No voices yet. Create one above.</div>';
+  open.forEach(([id, cls]) => { const d = id && document.querySelector(`#${id} details${cls ? "." + cls : ":not(.moodbox)"}`); if (d) d.open = true; });
+  $("#binh").hidden = $("#binhint").hidden = !bin.length;
+  $("#binhint").textContent = `Deleted voices stay here ${binDays} days, then they are removed.`;
+  $("#bin").innerHTML = bin.map(v => `<div class="card row"><div><h3>${esc(v.name)}</h3><div class="meta">Deleted ${new Date(v.deleted*1000).toLocaleDateString()}</div></div>
+    <div class="acts"><button class="del" data-restore="${esc(v.id)}">Restore</button> <button class="del" data-now="${esc(v.id)}">Delete now, for good</button></div></div>`).join("");
+  return list;
+}
+
+$("#nf").onsubmit = async e => {
+  e.preventDefault(); $("#nmsg").textContent = "";
+  const name = $("#vname").value.trim();
+  if (!name) { $("#nmsg").textContent = "Give the voice a name."; $("#vname").focus(); return; }
+  if (!$("#consent").checked) { $("#nmsg").textContent = "Tick the box first."; $("#consent").focus(); return; }
+  try { const v = await api("api/voices", {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({name, consent:true})});
+    $("#vname").value = ""; $("#consent").checked = false; await load(true);
+    note(`"${v.name}" created. Now add a recording of the voice.`, "ok");
+    document.querySelector(`#v-${v.id} .filebtn`)?.focus();
+  } catch (err) { $("#nmsg").textContent = err.message; }
+};
+
+document.addEventListener("change", async e => {
+  const id = e.target.dataset?.up; if (!id || !e.target.files.length) return;
+  const card = $(`#v-${id}`), bar = card.querySelector(".bar"), files = [...e.target.files];
+  e.target.value = "";
+  for (const file of files) {   // one after another (several files at once: e.g. all mood recordings)
+    if (file.size > limits.upload_mb * 1048576) { note(`${file.name} is larger than ${limits.upload_mb} MB.`, "bad"); continue; }
+    bar.hidden = false; bar.firstElementChild.style.width = "2%";
+    try { const r = await upload(`api/voices/${id}/clips`, file, bar.firstElementChild);
+      const as = r.added_as && r.added_as !== "calm" ? ` as the ${r.added_as[0].toUpperCase() + r.added_as.slice(1)} mood` : "";
+      note(`Added ${file.name}${as}.` + (as && !r.ref ? " Add a calm recording too: a voice needs one to be ready." : ""), "ok"); }
+    catch (err) { note(`${file.name}: ${err.message}`, "bad"); }
+  }
+  bar.hidden = true; load(true);
+});
+
+document.addEventListener("click", async e => {
+  const d = e.target.dataset || {};
+  try {
+    if (d.bin) { $(`#cf-${d.bin}`).hidden = false; return; }
+    if (d.cancel) { $(`#cf-${d.cancel}`).hidden = true; return; }
+    if (d.binyes) { await api(`api/voices/${d.binyes}`, {method:"DELETE"}); note("Moved to the bin.", "ok"); }
+    if (d.now && !d.armed) { e.target.dataset.armed = "1"; e.target.textContent = "Sure? Click again: gone for good"; return; }
+    const gone = d.nowyes || d.now;
+    if (gone) { await api(`api/voices/${gone}?now=true`, {method:"DELETE"}); note("Deleted for good.", "ok"); }
+    if (d.restore) { await api(`api/voices/${d.restore}/restore`, {method:"POST"}); note("Restored.", "ok"); }
+    if (d.delclip) { await api(`api/voices/${d.v}/clips/${d.delclip}`, {method:"DELETE"}); }
+    if (d.savetext) { await api(`api/voices/${d.savetext}`, {method:"PATCH", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({ref_text: $(`#rt-${d.savetext}`).value})}); note("Saved.", "ok"); }
+    if (d.setref) { e.target.disabled = true; await api(`api/voices/${d.setref}/reference`, {method:"POST", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({clip: $(`#rc-${d.setref}`).value, start: Number($(`#rs-${d.setref}`).value) || 0})}); note("New reference part picked.", "ok"); }
+    if (d.setmood) { const clip = $(`#mc-${d.v}-${d.setmood}`).value; e.target.disabled = true;
+      if (clip) { await api(`api/voices/${d.v}/moods/${d.setmood}`, {method:"POST", headers:{"Content-Type":"application/json"}, body:JSON.stringify({clip})}); note("Mood recording picked; its words are being written down.", "ok"); }
+      else { await api(`api/voices/${d.v}/moods/${d.setmood}`, {method:"DELETE"}); note("Mood removed (the recording stays).", "ok"); } }
+    if (d.savemood) { await api(`api/voices/${d.v}/moods/${d.savemood}`, {method:"PATCH", headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({text: $(`#mt-${d.v}-${d.savemood}`).value})}); note("Saved.", "ok"); }
+    if (d.binyes || gone || d.restore || d.delclip || d.savetext || d.setref || d.setmood || d.savemood) load(true);
+  } catch (err) { e.target.disabled = false; note(err.message, "bad"); }
+});
+
+api("api/status").then(s => { $("#foot").textContent = `Echo-VC ${s.version}`; limits = s.limits || limits; binDays = s.bin_days || 30;
+  if (s.consent) $("#ctext").textContent = s.consent; load(true); }).catch(() => load(true));
+if (new URLSearchParams(location.search).has("first")) note("Make a voice first: give it a name, tick the box, then add a recording.", "ok");
+setInterval(() => { if (!document.hidden) load().catch(() => {}); }, 4000);
+</script>
+</body>
+</html>

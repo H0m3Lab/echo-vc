@@ -1,0 +1,253 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Echo-VC</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" type="image/svg+xml" href="logo.svg">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+</head>
+<body>
+<main>
+  <div class="nav"><b>Create</b> · <a href="voices.html">Voices</a> · <a href="history.html">History</a> · <button class="link" id="signout">Sign out</button></div>
+  <h1><img src="logo.svg" alt="" width="40" height="40" class="logo">Echo-VC</h1>
+  <p class="sub">Your voice, at home. Type something and hear it in your voice, or change a recording into it.</p>
+
+  <div class="status"><span><span class="dot" id="wdot"></span><span id="wtxt">GPU PC</span></span>
+    <span>Files are saved to MyDrive \ Echo-VC</span></div>
+
+  <div class="card">
+    <div class="row2">
+      <label class="lbl" for="voice">Voice</label>
+      <select id="voice" aria-describedby="vhint"></select>
+      <button class="del" id="try" type="button">Try this voice</button>
+    </div>
+    <p class="hint" id="vhint"></p>
+    <audio id="sample" controls hidden></audio>
+
+    <div class="tabs" role="radiogroup" aria-label="What to make">
+      <label><input type="radio" name="mode" value="text" checked> Type or paste text</label>
+      <label><input type="radio" name="mode" value="rec"> Change a recording</label>
+    </div>
+
+    <form id="tf" novalidate>
+      <div class="moods" id="moods"><span class="lbl">Tags</span><span id="moodbtns"></span></div>
+      <textarea id="text" rows="9" placeholder="Type or paste the text to read…" aria-label="Text to read" aria-describedby="count msg"></textarea>
+      <div class="row2">
+        <span class="hint" id="count">0 characters</span>
+        <label class="lbl">File <select id="fmt"><option value="mp3">MP3</option><option value="wav">WAV</option></select></label>
+        <input id="fname" class="fname" maxlength="80" placeholder="File name (optional)" aria-label="File name (optional)">
+        <label class="filebtn">Open a .txt file<input type="file" id="txtfile" accept=".txt,text/plain" class="sr"></label>
+        <button class="primary" id="go">Make audio</button>
+      </div>
+      <p class="hint" id="moodhint"><span id="moodhelp" hidden>A mood button puts a tag like <code>[excited]</code> at the cursor: from there to the
+        end of the paragraph is read in that mood (or until <code>[calm]</code>). Put tags at the start of a sentence. </span><code>[pause 1s]</code> adds that many seconds of
+        silence (change the number, e.g. <code>[pause 2s]</code>), <code>[breath]</code> half a second. Tags are not read aloud; other [words] in brackets are.</p>
+      <p class="hint">Long texts are read a few sentences at a time and joined; you can close this page meanwhile.
+        No file name? The first words of the text are used.</p>
+    </form>
+
+    <form id="rf" novalidate hidden>
+      <label class="filebtn">Choose a recording<input type="file" id="recfile" accept="audio/*,.mp3,.wav,.m4a,.flac,.ogg,.webm" class="sr"></label>
+      <span id="recname" class="meta"></span>
+      <label class="lbl">File <select id="rfmt"><option value="mp3">MP3</option><option value="wav">WAV</option></select></label>
+      <input id="rname" class="fname" maxlength="80" placeholder="File name (optional)" aria-label="File name for the changed recording (optional)">
+      <button class="primary" id="rgo">Change it</button>
+      <div class="bar" id="rbar" hidden><i class="pct" style="width:2%"></i></div>
+      <p class="hint" id="rhint">MP3, WAV, M4A, FLAC, OGG or WebM, up to 200 MB. The words, timing and expression stay yours; the voice changes. No file name? The recording's own name is used.</p>
+    </form>
+    <p id="tagwarn" class="msg" aria-live="polite"></p>
+    <p id="msg" class="msg" role="alert"></p>
+  </div>
+
+  <div id="notes" aria-live="polite"></div>
+  <div id="jobs"></div>
+  <footer id="foot"></footer>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const BS = String.fromCharCode(92);
+const mdPath = p => ["MyDrive", ...String(p).split("/")].join(" " + BS + " ");
+const ACTIVE = ["ready", "working"];
+let limits = {text: 300000, upload_mb: 200, convert_minutes: 120}, voices = [];
+const MOODS = ["calm", "teaching", "excited", "question", "serious", "story", "preaching"];
+const ALIAS = {questions: "question", heartfelt: "serious", storytelling: "story", emphasis: "preaching"};
+const GAPS = ["pause", "breath"];
+const cap = s => s[0].toUpperCase() + s.slice(1);
+// mood buttons: only the moods the chosen voice has a ready recording for (Calm always)
+function moodButtons() {
+  const v = voices.find(x => x.id === $("#voice").value);
+  const have = MOODS.filter(m => m === "calm" || (v && v.moods && v.moods[m] && v.moods[m].state === "ready"));
+  $("#moodhelp").hidden = have.length < 2;
+  $("#moodbtns").innerHTML = (have.length < 2 ? [] : have).concat(GAPS).map(m => `<button type="button" class="tag" data-mood="${m}">${cap(m)}</button>`).join("");
+  tagCheck();
+}
+// a tag at the cursor; mousedown keeps the cursor in the text box (phones)
+$("#moodbtns").onmousedown = e => { if (e.target.dataset.mood) e.preventDefault(); };
+$("#moodbtns").onclick = e => { const m = e.target.dataset.mood; if (!m) return;
+  const t = $("#text"), a = t.selectionStart ?? t.value.length, b = t.selectionEnd ?? a;
+  const before = t.value.slice(0, a), tag = (before && !/\s$/.test(before) ? " " : "") + `[${m === "pause" ? "pause 1s" : m}] `;
+  t.value = before + tag + t.value.slice(b); t.focus();
+  // Pause: select the "1" so typing a number replaces it; other tags: cursor after the tag
+  if (m === "pause") { const n = a + tag.indexOf("1s]"); t.setSelectionRange(n, n + 1); } else t.selectionStart = t.selectionEnd = a + tag.length;
+  count(); };
+// warn about [words] that are not moods (a typo is read aloud) or moods this voice has no recording for
+function tagCheck() {
+  const v = voices.find(x => x.id === $("#voice").value), probs = [];
+  for (const m of $("#text").value.matchAll(/\[\s*\/?\s*([A-Za-z]+)(?:\s*(\d{1,3}(?:\.\d+)?)\s*(?:s|secs?|seconds?)?)?\s*\]/gi)) {
+    const w = m[1].toLowerCase(), mood = ALIAS[w] || w;
+    if (m[2] && w !== "pause") { probs.push(`${m[0]}: only pause takes a number (breath is always half a second)`); continue; }
+    if (GAPS.includes(w)) continue;
+    if (m[2]) { probs.push(`${m[0]}: only pause takes a number`); continue; }
+    if (!MOODS.includes(mood)) probs.push(`${m[0]} is not a mood, so it will be read aloud`);
+    else if (mood !== "calm" && !(v && v.moods && v.moods[mood] && v.moods[mood].state === "ready")) probs.push(`${m[0]}: this voice has no ready ${cap(mood)} recording`);
+  }
+  for (const m of $("#text").value.matchAll(/\[\s*(?:pause|breath)\b[^\]]{0,30}\]/gi))
+    if (!/^\[\s*(pause|breath)(\s*\d{1,3}(\.\d+)?\s*(s|secs?|seconds?)?)?\s*\]$/i.test(m[0])) probs.push(`${m[0]} is not understood, so it will be read aloud (write it like [pause 2s])`);
+  const uniq = [...new Set(probs)];
+  $("#tagwarn").textContent = uniq.length ? "Check the tags: " + uniq.slice(0, 3).join("; ") + "." : "";
+}
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {...opts, headers: {...(opts.headers || {}), "X-Echo-VC": "1"}});
+  if (r.status === 401) { location.href = "login"; throw new Error("Signed out"); }
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || `Error ${r.status}`);
+  return body;
+}
+$("#signout").onclick = async () => { await fetch("api/logout", {method:"POST", headers:{"X-Echo-VC":"1"}}).catch(() => {}); location.href = "login"; };
+function note(html, cls) { const d = document.createElement("div"); d.className = "note " + cls; d.innerHTML = html; $("#notes").prepend(d); setTimeout(() => d.remove(), 60000); }
+function bad(text, field) { $("#msg").textContent = text; if (field) { $(field).setAttribute("aria-invalid", "true"); $(field).focus(); } }
+
+async function loadVoices() {
+  voices = (await api("api/voices")).filter(v => !v.deleted);
+  if (!voices.length) { location.replace("voices.html?first=1"); return; }   // first run: make a voice first
+  const keep = $("#voice").value || localStorage.getItem("echo-vc-voice");
+  $("#voice").innerHTML = voices.map(v => `<option value="${esc(v.id)}" ${v.state !== "ready" ? "disabled" : ""}>${esc(v.name)}${v.state !== "ready" ? " (not ready yet)" : ""}</option>`).join("");
+  if (keep && voices.some(v => v.id === keep && v.state === "ready")) $("#voice").value = keep;
+  else { const r = voices.find(v => v.state === "ready"); if (r) $("#voice").value = r.id; }
+  const ready = voices.some(v => v.state === "ready");
+  $("#vhint").innerHTML = ready ? "" : 'No voice is ready yet. <a href="voices.html">Finish a voice on the Voices page</a>.';
+  ["#go", "#rgo", "#try"].forEach(b => $(b).disabled = !ready);
+  moodButtons();
+}
+$("#voice").onchange = () => { localStorage.setItem("echo-vc-voice", $("#voice").value); moodButtons(); };
+
+document.querySelectorAll('input[name=mode]').forEach(r => r.onchange = () => {
+  const rec = document.querySelector('input[name=mode]:checked').value === "rec";
+  $("#tf").hidden = rec; $("#rf").hidden = !rec; $("#msg").textContent = "";
+});
+let count = () => { const n = $("#text").value.trim().length; $("#count").textContent = `${n.toLocaleString()} characters` + (n > limits.text ? ` (at most ${limits.text.toLocaleString()})` : ""); };
+$("#text").oninput = () => { $("#text").removeAttribute("aria-invalid"); count(); };
+const count0 = count; count = () => { count0(); tagCheck(); };
+$("#txtfile").onchange = async e => { const f = e.target.files[0]; if (!f) return;
+  if (f.size > 2 * 1048576) return bad("That text file is larger than 2 MB.");
+  $("#text").value = await f.text(); count(); e.target.value = "";
+  if ($("#text").value.includes("\uFFFD")) bad("Some letters in that file could not be read (it is not saved as UTF-8). Check the text, or save the file as UTF-8 and open it again."); };
+
+$("#tf").onsubmit = async e => { $("#text").removeAttribute("aria-invalid");
+  e.preventDefault(); $("#msg").textContent = "";
+  const text = $("#text").value.trim();
+  if (!text) return bad("Type or paste some text first.", "#text");
+  if (text.length > limits.text) return bad(`That text is longer than ${limits.text.toLocaleString()} characters. Split it into parts.`, "#text");
+  $("#go").disabled = true;
+  try { const j = await api("api/jobs/speak", {method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({voice: $("#voice").value, text, format: $("#fmt").value, name: $("#fname").value.trim() || null})});
+    watching.add(j.id); $("#text").value = ""; $("#fname").value = ""; count(); refresh();
+  } catch (err) { bad(err.message, "#text"); } finally { $("#go").disabled = false; }
+};
+
+$("#recfile").onchange = () => { const f = $("#recfile").files[0]; $("#recname").textContent = f ? f.name : ""; };
+$("#rf").onsubmit = e => {
+  e.preventDefault(); $("#msg").textContent = "";
+  const f = $("#recfile").files[0];
+  if (!f) return bad("Choose a recording first.");
+  if (f.size > limits.upload_mb * 1048576) return bad(`That file is larger than ${limits.upload_mb} MB.`);
+  const x = new XMLHttpRequest(), bar = $("#rbar");
+  const rn = $("#rname").value.trim();
+  x.open("POST", `api/jobs/convert?voice=${encodeURIComponent($("#voice").value)}&format=${$("#rfmt").value}` + (rn ? `&name=${encodeURIComponent(rn)}` : ""));
+  x.setRequestHeader("X-Echo-VC", "1"); x.setRequestHeader("X-File-Name", encodeURIComponent(f.name));
+  x.upload.onprogress = ev => { if (ev.lengthComputable) bar.firstElementChild.style.width = Math.max(2, ev.loaded / ev.total * 100) + "%"; };
+  x.onload = () => { bar.hidden = true; $("#rgo").disabled = false; let b = {}; try { b = JSON.parse(x.responseText); } catch (err) {}
+    if (x.status === 401) { location.href = "login"; return; }
+    if (x.status < 300) { watching.add(b.id); $("#recfile").value = ""; $("#recname").textContent = ""; $("#rname").value = ""; refresh(); }
+    else bad(b.detail || `Error ${x.status}`); };
+  x.onerror = () => { bar.hidden = true; $("#rgo").disabled = false; bad("The upload was interrupted."); };
+  bar.hidden = false; $("#rgo").disabled = true; x.send(f);
+};
+
+// "Try this voice": one short sample through the normal queue, played here when ready.
+let tryId = null;
+$("#try").onclick = async () => {
+  $("#msg").textContent = ""; $("#try").disabled = true; $("#sample").hidden = true;
+  try { const j = await api("api/jobs/try", {method:"POST", headers:{"Content-Type":"application/json"}, body: JSON.stringify({voice: $("#voice").value})});
+    tryId = j.id; refresh(); } catch (err) { bad(err.message); $("#try").disabled = false; }
+};
+
+const KIND = {speak: "Text", convert: "Recording", try: "Sample", transcribe: "Getting a voice ready"};
+function status(j) {
+  let s = j.stage || "";
+  if (j.waiting) s = "Waiting for the graphics card (it is busy with something else)";
+  if (j.device === "cpu") s += " · processor (slow)";
+  if (j.model === "qwen3-tts-0.6b") s += " · smaller model (the graphics card is short on memory)";
+  return s;
+}
+function render(list) {
+  if (!list.length) { $("#jobs").innerHTML = ""; return; }
+  $("#jobs").innerHTML = list.map(j => {
+    const p = Number.isFinite(j.percent) ? Math.max(0, Math.min(100, j.percent)) : null;
+    const meta = [KIND[j.kind], j.voice_name, j.total > 1 ? `${j.done || 0} of ${j.total} parts` : "", j.chars ? `${j.chars.toLocaleString()} characters` : ""]
+      .filter(Boolean).map(esc).join(" · ");
+    return `<div class="card job"><div class="row"><div><h3>${esc(j.title)}</h3><div class="meta">${meta}</div></div>
+      ${ACTIVE.includes(j.status) ? `<button class="del" data-cancel="${esc(j.id)}" aria-label="Cancel: ${esc(j.title)}">${j.status === "working" ? "Stop" : "Cancel"}</button>` : ""}</div>
+      <div class="stage">${esc(status(j))}${p != null ? ` · ${p}%` : ""}</div>
+      <div class="bar" role="progressbar" aria-label="Progress: ${esc(j.title)}" ${p != null ? `aria-valuenow="${p}" aria-valuemin="0" aria-valuemax="100"` : ""}>${p != null ? `<i class="pct" style="width:${Math.max(2, p)}%"></i>` : "<i></i>"}</div></div>`;
+  }).join("");
+}
+
+const watching = new Set();
+let lastKey = "";
+async function refresh() {
+  if (document.hidden) return;
+  try {
+    const all = await api("api/jobs");
+    const active = all.filter(j => ACTIVE.includes(j.status) && j.kind !== "transcribe");
+    for (const j of all) {
+      if (j.id === tryId && !ACTIVE.includes(j.status)) {
+        tryId = null; $("#try").disabled = false;
+        if (j.status === "done") { $("#sample").src = `api/jobs/${j.id}/preview`; $("#sample").hidden = false; $("#sample").play().catch(() => {}); }
+        else note(`The sample failed: ${esc(j.error)}`, "bad");
+      }
+      if (!watching.has(j.id) || ACTIVE.includes(j.status)) continue;
+      watching.delete(j.id);
+      if (j.status === "done" && j.kind !== "try") note(`Saved: ${esc(mdPath(j.saved || j.title))}`, "ok");
+      else if (j.status === "failed" && j.kind !== "try") note(`Failed: ${esc(j.title)}: ${esc(j.error)} · <a href="history.html">History</a>`, "bad");
+    }
+    active.forEach(j => watching.add(j.id));
+    const key = JSON.stringify(active.map(j => [j.id, j.status, j.stage, j.done, j.waiting, j.model, j.device]));
+    if (key !== lastKey) { lastKey = key; render(active); }
+    if ($("#msg").textContent.startsWith("Cannot reach")) $("#msg").textContent = "";
+  } catch (e) { $("#msg").textContent = "Cannot reach Echo-VC: " + e.message; }
+}
+
+$("#jobs").onclick = async e => { const id = e.target.dataset?.cancel; if (!id) return;
+  if (e.target.textContent === "Stop") { e.target.textContent = "Sure? Click again to stop"; return; }   // a long job: ask once
+  try { watching.delete(id); await api(`api/jobs/${id}`, {method:"DELETE"}); refresh(); } catch (err) { $("#msg").textContent = err.message; } };
+
+async function workerStatus() {
+  if (document.hidden) return;
+  try { const s = await api("api/status");
+    $("#foot").textContent = `Echo-VC ${s.version}`; limits = s.limits || limits;
+    $("#rhint").textContent = `MP3, WAV, M4A, FLAC, OGG or WebM, up to ${limits.upload_mb} MB and ${limits.convert_minutes} minutes. The words, timing and expression stay yours; the voice changes.`;
+    $("#wdot").className = "dot" + (s.worker.online ? " on" : "");
+    $("#wtxt").textContent = `${s.worker.name}: ${s.worker.online ? "ready" : "offline (jobs wait until it is on)"}`;
+  } catch (e) {}
+}
+document.addEventListener("visibilitychange", () => { if (!document.hidden) { workerStatus(); refresh(); loadVoices().catch(() => {}); } });
+loadVoices().catch(e => bad(e.message)); workerStatus(); setInterval(workerStatus, 10000);
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>

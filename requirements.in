@@ -1,0 +1,5 @@
+# What the server needs. requirements.txt is made from this file: every package at one exact version with its
+# checksums (README: "Updating the pinned versions").
+fastapi
+uvicorn[standard]
+python-multipart

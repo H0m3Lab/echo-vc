@@ -1,0 +1,18 @@
+# Echo-VC on the main server. Secrets in .env (ECHO_VC_WORKER_TOKEN), never in git.
+services:
+  echo-vc:
+    build: .
+    image: echo-vc:0.1.0
+    container_name: echo-vc
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      ECHO_VC_WORKER_NAME: GPU PC
+      ECHO_VC_ALLOWED_HOSTS: voice.example.org   # names you open the page under (IPs + localhost always work)
+      # ECHO_VC_TRUSTED_PROXIES: 192.0.2.10   # only behind an https reverse proxy: its address (see README)
+    volumes:
+      - ./data:/data
+    networks: [apps]
+networks:
+  apps:
+    external: true

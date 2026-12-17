@@ -1,0 +1,88 @@
+# Changelog
+
+All notable changes to this project are documented here. Format: [Keep a Changelog](https://keepachangelog.com/),
+versions: [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.2.4] - 2026-12-16
+
+### Security
+- The worker accepts audio from the server only as plain 16-bit mono WAV of a sane length (references at most 60 s,
+  recordings to convert at most 3 hours) before any engine opens it, so a playlist or another format renamed `.wav`
+  can never reach the audio libraries or ffmpeg (found in the pre-publish audit).
+- The final ffmpeg step reads only local WAV files (`-protocol_whitelist file -f wav`).
+- A mood that is not text is treated as calm instead of failing the job.
+- `deploy/seed-vc-files.sha256` committed: a new install checks Seed-VC's downloaded files against it.
+
+## [0.2.3] - 2026-12-16
+
+### Fixed
+- A piece that runs away (the model keeps talking) now stops at the length of very slow speech and is tried again
+  with a new seed, instead of running for many minutes.
+
+### Changed
+- The Pause button selects the number in `[pause 1s]`, so typing a number replaces it.
+- `docs/tagging-guide-for-chatgpt.md`: tag rules to paste into a chat assistant that writes scripts.
+
+## [0.2.2] - 2026-12-16
+
+### Added
+- `[pause 2s]` in the text adds that many seconds of silence (`[pause]` = 1 s, decimals work, at most 10 s in one
+  place); `[breath]` adds half a second. They don't change the mood and are never read aloud. Pause and Breath buttons
+  on Create (always shown); a number on any other tag is flagged.
+
+## [0.2.1] - 2026-12-16
+
+### Added
+- App logo: tab icon, iPhone home-screen icon, and on the Create and sign-in pages. `logo.svg` and
+  `apple-touch-icon.png` are served without a login (the sign-in page shows them); both are plain images.
+
+## [0.2.0] - 2026-12-16
+
+### Added
+- **Moods.** A voice can have one recording per mood (Teaching, Excited, Question, Serious, Story, Preaching; the main
+  reference is Calm). In the text, `[excited]` etc. reads from the tag to the end of the paragraph with that mood's
+  recording (`[calm]` or `[/excited]` ends it sooner); tags are never read aloud. Mood buttons on Create insert a tag
+  at the cursor and only show moods the voice has; a warning names `[words]` that are not moods (they are read aloud)
+  or moods the voice lacks. A tag for a missing mood is refused with its name.
+- A recording whose file name is one mood word ("Excited.wav") becomes that mood when added (whole words; two moods
+  in one name: none). Voices page: a Moods section per voice (recording, player, words to correct). Several
+  recordings can be added at once.
+- `docs/reading-script-moods.md`: a script with one part per mood.
+
+### Changed
+- Every reference part is cleaned (50 Hz high-pass: rumble and the offset some recorders add) and levelled to the same
+  speech loudness when it is cut. Existing main references are cut again once at start-up from the same part (same
+  words, new checksum); jobs still waiting with the old one fail with "reference changed" (Run again works).
+- When joining, every piece is set to the same speech level (one fixed gain per piece, at most 12 dB, never clipping),
+  so switching moods does not jump in volume.
+- Worker API: `/api/worker/next` hands out mood jobs only to a worker that sends `X-Worker-Caps: moods`; claims carry
+  `refs` (mood -> hash + words); `/api/worker/jobs/{id}/voice?mood=` serves one of the job's moods. Update the worker
+  first; a 0.1.x worker keeps working for jobs without tags. Empty the queue before rolling the server back.
+
+## [0.1.1] - 2026-12-16
+
+### Added
+- Optional **File name** box next to Make audio and Change it. The file is saved as exactly that name (letters,
+  digits and `-_.,()'` kept, other characters become spaces, `.mp3`/`.wav` ending added for you); an existing file is
+  never replaced (` (2)` is added). Empty, or only symbols: the usual "voice - first words - date" name. Run again
+  keeps the name.
+
+### Changed
+- A text piece that makes no progress on the graphics card is restarted after 4 minutes (was 10), then 8 and 12
+  minutes on the next tries in a row. Writing down a voice's reference keeps 10 minutes. Seen live: when
+  another program fills the card, one piece can hang; the restart keeps finished pieces and carries on.
+- Stuck restarts start a fresh count when pieces finished in between, so a long narration with a few separate
+  hangs never fails; three restarts in a row without progress still fail the job.
+
+## [0.1.0] - 2026-12-16
+
+### Added
+- Voices: make a voice from 1-20 recordings (consent tick stored), automatic 6-15 s reference part with a player,
+  words written down by Whisper and editable, Advanced pick of another part, bin with restore, "Delete now".
+- Create page: type or paste text (up to 300,000 characters, split into sentence groups and joined), or change a
+  recording into the voice (Seed-VC); MP3 or WAV; "Try this voice" sample played on the page.
+- Long texts resume after a restart or lost connection (finished pieces are kept); a job keeps its model.
+- History with Run again and Remove; files labelled "AI-generated voice" in their comment tag.
+- GPU worker for Windows with two environments, pinned models, kill-on-close engine processes, locked folders.

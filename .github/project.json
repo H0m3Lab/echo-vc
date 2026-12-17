@@ -1,0 +1,21 @@
+{
+  "name": "Echo-VC",
+  "slug": "echo-vc",
+  "tagline": "A voice clone at home: type text and hear it in your voice, or change a recording into it.",
+  "description": "A small self-hosted web app that makes a voice from a few recordings and then reads any text in that voice (from a sentence to audiobook length) or changes a recording into it. Qwen3-TTS and Seed-VC run on a GPU worker PC; the files land in a folder your sync app already watches. The server runs in Docker; the worker is a Windows PC with an NVIDIA GPU that only makes outgoing connections.",
+  "status": "early",
+  "features": [
+    "Make a voice from a few minutes of recordings, with a consent tick",
+    "Type or paste text, get an MP3 or WAV in that voice; long texts are split and joined",
+    "Change a recording into the voice (keeps your timing and expression)",
+    "Try a voice with a short sample on the page",
+    "Long jobs carry on after a restart; nothing half-written ever appears",
+    "Bin with restore for deleted voices; history with Run again"
+  ],
+  "stack": ["Python", "FastAPI", "Qwen3-TTS", "Seed-VC", "Docker", "Windows"],
+  "repository": "https://github.com/H0m3Lab/echo-vc",
+  "documentation": "https://github.com/H0m3Lab/echo-vc#readme",
+  "changelog": "https://github.com/H0m3Lab/echo-vc/blob/main/CHANGELOG.md",
+  "license": "MIT",
+  "screenshots": []
+}

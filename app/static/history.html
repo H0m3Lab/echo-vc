@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Echo-VC · History</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" type="image/svg+xml" href="logo.svg">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<style>main{max-width:1100px}</style>
+</head>
+<body>
+<main>
+  <div class="nav"><a href="./">Create</a> · <a href="voices.html">Voices</a> · <b>History</b> · <button class="link" id="signout">Sign out</button></div>
+  <h1>History</h1>
+  <p class="sub">Everything Echo-VC has made. The audio itself is in MyDrive \ Echo-VC, not here.
+    Remove only takes an entry off this list: the file stays in MyDrive.</p>
+  <p id="msg" class="msg" role="alert"></p>
+  <div class="card" style="overflow-x:auto">
+    <table>
+      <caption class="sr">Made audio</caption>
+      <thead><tr><th scope="col">When</th><th scope="col">What</th><th scope="col">Voice</th><th scope="col">Result</th><th scope="col">Took</th><th scope="col"><span class="sr">Actions</span></th></tr></thead>
+      <tbody id="rows"><tr><td colspan="6" class="empty">Loading…</td></tr></tbody>
+    </table>
+  </div>
+  <footer id="foot"></footer>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const mins = s => s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.floor(s/60)} min ${Math.round(s%60)} s` : `${Math.floor(s/3600)} h ${Math.round(s%3600/60)} min`;
+const when = t => new Date(t * 1000).toLocaleString([], {month:"short", day:"numeric", hour:"numeric", minute:"2-digit"});
+const BS = String.fromCharCode(92);
+const mdPath = p => ["MyDrive", ...String(p).split("/")].join(" " + BS + " ");
+const KIND = {speak: "Text", convert: "Recording"};
+
+async function api(path, opts = {}) {
+  const r = await fetch(path, {...opts, headers: {...(opts.headers || {}), "X-Echo-VC": "1"}});
+  if (r.status === 401) { location.href = "login"; throw new Error("Signed out"); }
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(body.detail || `Error ${r.status}`);
+  return body;
+}
+$("#signout").onclick = async () => { await fetch("api/logout", {method:"POST", headers:{"X-Echo-VC":"1"}}).catch(() => {}); location.href = "login"; };
+
+function result(j) {
+  if (j.status === "failed") return `<span class="stage failed">Failed: ${esc(j.error)}</span>`;
+  if (j.status !== "done") return `<span class="meta">${esc(j.stage)}</span>`;
+  const info = [j.seconds ? mins(j.seconds) + " of audio" : "", j.model, "labelled AI-generated",
+    j.uncertain ? `${j.uncertain} part${j.uncertain > 1 ? "s" : ""} may sound off: listen there` : ""].filter(Boolean).map(esc).join(" · ");
+  return `<div class="saved">${esc(mdPath(j.saved || ""))}</div><div class="meta">${info}</div>`;
+}
+
+let lastKey = "";
+async function load() {
+  if (document.hidden) return;
+  try {
+    const list = (await api("api/jobs")).filter(j => KIND[j.kind]);
+    const key = JSON.stringify(list.map(j => [j.id, j.status, j.stage]));
+    if (key === lastKey) return; lastKey = key;
+    $("#rows").innerHTML = list.length ? list.map(j => {
+      const busy = ["ready", "working"].includes(j.status);
+      const again = j.kind === "speak" || j.status === "failed";
+      const took = j.finished && j.started ? mins(j.finished - j.started) + (j.device ? ` · ${esc(j.device.toUpperCase())}` : "") : "";
+      const acts = busy ? "" : `<div class="acts">
+          ${again ? `<button class="del" data-rerun="${esc(j.id)}" aria-label="Run again: ${esc(j.title)}">Run again</button>` : ""}
+          <button class="del" data-del="${esc(j.id)}" ${j.kind === "convert" && j.status === "failed" ? 'data-keeps="1"' : ""} aria-label="Remove from the list: ${esc(j.title)}" title="Takes it off this list; the file stays in MyDrive">Remove</button></div>`;
+      const meta = [KIND[j.kind], j.chars ? `${j.chars.toLocaleString()} characters` : "", j.format?.toUpperCase()].filter(Boolean).map(esc).join(" · ");
+      return `<tr><td>${when(j.created)}</td><td>${esc(j.title)}<div class="meta">${meta}</div></td><td>${esc(j.voice_name)}</td>
+        <td>${result(j)}</td><td>${took}</td><td>${acts}</td></tr>`;
+    }).join("") : '<tr><td colspan="6" class="empty">Nothing made yet.</td></tr>';
+  } catch (e) { $("#msg").textContent = "Cannot reach Echo-VC: " + e.message; }
+}
+
+$("#rows").onclick = async e => {
+  const d = e.target.dataset || {};
+  try {
+    if (d.rerun) { e.target.disabled = true; await api(`api/jobs/${d.rerun}/rerun`, {method:"POST"}); location.href = "./"; }
+    if (d.del && d.keeps && !d.armed) { e.target.dataset.armed = "1"; e.target.textContent = "Also deletes the uploaded recording. Click again"; return; }
+    if (d.del) { await api(`api/jobs/${d.del}`, {method:"DELETE"}); lastKey = ""; load(); }
+  } catch (err) { e.target.disabled = false; $("#msg").textContent = err.message; }
+};
+api("api/status").then(s => $("#foot").textContent = `Echo-VC ${s.version}`).catch(() => {});
+document.addEventListener("visibilitychange", () => { if (!document.hidden) load(); });
+load(); setInterval(load, 5000);
+</script>
+</body>
+</html>

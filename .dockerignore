@@ -1,0 +1,7 @@
+.git
+worker
+deploy
+data
+models
+tests
+*.md

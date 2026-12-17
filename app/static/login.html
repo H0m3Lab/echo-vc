@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Echo-VC: sign in</title>
+<link rel="stylesheet" href="style.css">
+<link rel="icon" type="image/svg+xml" href="logo.svg">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+</head>
+<body>
+<main class="login">
+  <h1><img src="logo.svg" alt="" width="40" height="40" class="logo">Echo-VC</h1>
+  <!-- One page for both forms: /setup (no login yet: create the admin login) and /login (sign in). -->
+  <p class="sub" id="intro">Sign in.</p>
+  <div class="card">
+    <form id="f">
+      <label>User name<input type="text" id="user" autocomplete="username" maxlength="64" required></label>
+      <label>Password<input type="password" id="pw" required></label>
+      <label id="again" hidden>Password again<input type="password" id="pw2" autocomplete="new-password"></label>
+      <button class="primary" id="go">Sign in</button>
+    </form>
+    <p id="msg" role="alert"></p>
+  </div>
+</main>
+<script>
+const $ = s => document.querySelector(s);
+const setup = location.pathname.endsWith("/setup");
+if (setup) {
+  document.title = "Echo-VC: create admin login";
+  $("#intro").innerHTML = "No login is set up yet. Choose the admin user name and password for this page. <b>The first person to do this sets it.</b> At least 12 characters.";
+  $("#again").hidden = false; $("#pw2").required = true;
+  $("#pw").autocomplete = "new-password"; $("#go").textContent = "Create login";
+} else {
+  $("#pw").autocomplete = "current-password";
+}
+
+$("#f").onsubmit = async e => {
+  e.preventDefault(); $("#msg").textContent = ""; $("#go").disabled = true;
+  try {
+    const r = await fetch(setup ? "api/setup" : "api/login", {method: "POST",
+      headers: {"Content-Type": "application/json", "X-Echo-VC": "1"},
+      body: JSON.stringify({user: $("#user").value, password: $("#pw").value, password2: $("#pw2").value})});
+    const body = await r.json().catch(() => ({}));
+    if (r.ok) { location.href = "./"; return; }
+    if (r.status === 409) { location.href = setup ? "login" : "setup"; return; }
+    $("#msg").textContent = typeof body.detail === "string" ? body.detail : `Error ${r.status}`;
+  } catch (err) { $("#msg").textContent = "Cannot reach Echo-VC: " + err.message; }
+  finally { $("#go").disabled = false; }
+};
+</script>
+</body>
+</html>

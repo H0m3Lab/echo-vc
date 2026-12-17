@@ -1,0 +1,171 @@
+"""Worker tests (no GPU needed): file names, saving, voice cache, piece keys. Run: python tests/test_worker.py"""
+import os, sys, tempfile, time
+from pathlib import Path
+ROOT = tempfile.mkdtemp()
+os.environ["ECHO_VC_ROOT"] = ROOT
+os.environ["ECHO_VC_SAVE_DIR"] = SAVE = os.path.join(ROOT, "MyDrive", "Echo-VC")
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "worker"))
+import worker as w
+import tts_engine as t
+
+ok = True
+def check(name, cond):
+    global ok; ok &= bool(cond); print(("PASS" if cond else "FAIL"), name)
+
+# Windows-safe names from untrusted text
+for raw, bad in [("CON", None), ("nul.txt", None), ("a:b", ":"), ("..\\x", "\\"), ("../../etc", "/"), ("x‮evil", "‮"),
+                 ("trailing dots...", None), ("tab\there", "\t"), ("", None), ("COM1 report", None)]:
+    s = w.safe_name(raw)
+    check(f"safe_name {raw!r} -> {s!r}", s and (bad is None or bad not in s) and not s.endswith((".", " "))
+          and s.split(".")[0].strip().upper() not in w.RESERVED and ":" not in s and "/" not in s and "\\" not in s)
+check("safe_name length capped", len(w.safe_name("x" * 500, 60)) <= 60)
+name = w.file_name({"voice_name": "My voice", "title": "Hello there: a test?"}, "mp3")
+check(f"file name {name!r}", name.startswith("My voice - Hello there a test ") and name.endswith(".mp3") and len(name) < 140)
+
+# saving: never overwrites, never leaves a partial file, stays in the folder
+src = Path(ROOT) / "a.mp3"
+src.write_bytes(b"ID3" + b"x" * 1000)
+d1 = w.place("Same.mp3", src)
+d2 = w.place("Same.mp3", src)
+check("second save gets (2)", d1.name == "Same.mp3" and d2.name == "Same (2).mp3" and d1.read_bytes() == src.read_bytes())
+check("no partial files left", not list(Path(SAVE).glob(".*partial")))
+try:
+    w.place("..\\..\\escape.mp3", src)
+    escaped = any(Path(ROOT).glob("escape*"))
+except RuntimeError:
+    escaped = False
+check("a name with path parts can't leave the save folder", not escaped)
+
+# voice cache: only hashes the server still lists stay
+w.VOICE_CACHE.mkdir(parents=True, exist_ok=True)
+keep, gone = "a" * 64, "b" * 64
+(w.VOICE_CACHE / f"{keep}.wav").write_bytes(b"RIFF")
+(w.VOICE_CACHE / f"{gone}.wav").write_bytes(b"RIFF")
+(w.VOICE_CACHE / "junk.txt").write_bytes(b"x")
+w.prune_voices([keep, "../../evil"])
+check("prune keeps listed voice, removes others", sorted(p.name for p in w.VOICE_CACHE.iterdir()) == [f"{keep}.wav"])
+w.prune_voices("not a list")
+check("bad keep list changes nothing", (w.VOICE_CACHE / f"{keep}.wav").exists())
+
+# piece keys: a resume reuses a piece only with the same model, seed, voice and text
+k = t.piece_key("qwen3-tts-1.7b", 1, "v", "Hello.")
+check("same inputs -> same key", k == t.piece_key("qwen3-tts-1.7b", 1, "v", "Hello."))
+check("other model / seed / voice / text -> other key", len({k, t.piece_key("qwen3-tts-0.6b", 1, "v", "Hello."),
+      t.piece_key("qwen3-tts-1.7b", 2, "v", "Hello."), t.piece_key("qwen3-tts-1.7b", 1, "w", "Hello."),
+      t.piece_key("qwen3-tts-1.7b", 1, "v", "Hello!")}) == 5)
+check("key is a sha256 (safe file name)", w.SHA.match(k))
+
+# quality check: speaking rate and silence
+check("normal piece passes", t.plausible(seconds=7.0, chars=100, rms=0.1) == 0.0)
+check("cut-off piece flagged", t.plausible(seconds=1.0, chars=100, rms=0.1) > 0)
+check("looping piece flagged", t.plausible(seconds=60.0, chars=100, rms=0.1) > 0)
+check("silent piece flagged", t.plausible(seconds=7.0, chars=100, rms=0.0) == 99.0)
+
+# child environment never carries the token
+os.environ["ECHO_VC_WORKER_TOKEN"] = "secret-value"
+check("token not in child env", not any("secret-value" == v for v in w.child_env().values()) and w.child_env()["HF_HUB_OFFLINE"] == "1")
+
+# old work folders and partial files are cleaned; fresh ones stay
+old = w.WORK / ("c" * 32); old.mkdir(parents=True, exist_ok=True)
+os.utime(old, (time.time() - 30 * 86400,) * 2)
+fresh = w.WORK / ("d" * 32); fresh.mkdir(parents=True, exist_ok=True)
+part = Path(SAVE) / ".x.mp3.1234.echo-vc-partial"; part.write_bytes(b"x"); os.utime(part, (time.time() - 7200,) * 2)
+w.clean_work()
+check("clean_work: old failed folder removed, fresh kept, stale partial removed", not old.exists() and fresh.exists() and not part.exists())
+
+# a saved file is remembered, so a re-claimed job reports it instead of saving a second copy
+wd = Path(ROOT) / "work" / ("c" * 32); wd.mkdir(parents=True, exist_ok=True)
+f = Path(SAVE) / "Me - Saved once.mp3"; f.parent.mkdir(parents=True, exist_ok=True); f.write_bytes(b"ID3")
+w.mark_saved(wd, f, {"model": "m", "seconds": "1.0", "evil": "x"})
+got = w.already_saved(wd)
+check("saved marker found, only known fields", got and got[0].name == f.name and set(got[1]) == {"model", "seconds"})
+(wd / "saved.json").write_text('{"name": "..\\..\\outside.mp3"}', encoding="utf-8")
+check("saved marker can't point outside the save folder", w.already_saved(wd) is None)
+check("own file name used as is (made Windows-safe)", w.file_name({"named": True, "title": "Sermon: summary?", "voice_name": "V"}, "mp3") == "Sermon summary.mp3")
+check("no own name: voice - title - time", w.file_name({"title": "Hello", "voice_name": "V"}, "mp3").startswith("V - Hello 20"))
+# stuck restarts: progress in between gives a fresh set of tries (a long narration with a few hangs never fails)
+calls = {"n": 0}
+limits = []
+def fake_watch(job, p, out_file, total, device, model, stage, timeout=None):
+    calls["n"] += 1; limits.append(timeout)
+    if calls["n"] <= 4:   # hangs 4 times, but finishes one more piece before each hang
+        job["_new"] = True
+        raise RuntimeError("stuck")
+    return {"seconds": 1.0}
+real = (w.watch, w.start_child, w.pick_tts, w.progress)
+w.watch, w.start_child, w.pick_tts, w.progress = fake_watch, (lambda *a, **k: None), (lambda job: ("m", "cuda")), (lambda *a, **k: None)
+jd = Path(ROOT) / "work" / ("d" * 32); jd.mkdir(parents=True, exist_ok=True)
+try:
+    w.run_tts({"id": "d" * 32, "chunks": [], "seed": 1}, jd, {"calm": {"wav": str(jd / "ref.wav"), "text": "x", "hash": "h"}})
+    check("4 hangs with progress between them: job still finishes", calls["n"] == 5)
+    check("the piece that hung gets 8 min on its retry (progress resets the count)", limits == [240, 480, 480, 480, 480])
+except RuntimeError:
+    check("4 hangs with progress between them: job still finishes", False)
+calls["n"] = 0
+limits.clear()
+def stuck_watch(job, *a):
+    calls["n"] += 1; limits.append(a[-1]); raise RuntimeError("stuck")
+w.watch = stuck_watch
+try:
+    w.run_tts({"id": "e" * 32, "chunks": [], "seed": 1}, jd, {"calm": {"wav": str(jd / "ref.wav"), "text": "x", "hash": "h"}})
+    check("hangs without progress fail after CHILD_TRIES", False)
+except RuntimeError:
+    check("hangs without progress fail after CHILD_TRIES", calls["n"] == w.CHILD_TRIES)
+    check("limit grows per retry in a row (4, 8, 12 min)", limits == [240, 480, 720])
+w.watch, w.start_child, w.pick_tts, w.progress = real
+# moods (0.2.0)
+H1, H2 = "a" * 64, "b" * 64
+check("old server: refs from voice_hash + ref_text", w.job_refs({"voice_hash": H1, "ref_text": "Hi"}) == {"calm": {"hash": H1, "text": "Hi"}})
+check("mood refs passed through", w.job_refs({"refs": {"calm": {"hash": H1, "text": "a"}, "excited": {"hash": H2, "text": "b"}}})["excited"]["hash"] == H2)
+for badref in ({"angry": {"hash": H1, "text": "x"}}, {"calm": {"hash": "../x", "text": "x"}}, {"calm": {"hash": H1}}):
+    try:
+        w.job_refs({"refs": badref}); check(f"bad ref refused {badref}", False)
+    except RuntimeError:
+        check(f"bad ref refused {list(badref)}", True)
+check("server is told this worker knows moods", w.H.get("X-Worker-Caps") == "moods")
+check("piece keys differ per mood reference", t.piece_key("m", 1, H1, "Hi.") != t.piece_key("m", 1, H2, "Hi."))
+import numpy as np
+r = 24000
+loud = (0.5 * np.sin(np.arange(r) / 5)).astype(np.float32); quiet = loud * 0.2
+g1, g2 = t.level_gain(loud, r), t.level_gain(quiet, r)
+lv = lambda x: float(np.sqrt(np.mean(x ** 2)))
+check("pieces levelled toward the same loudness", abs(20 * np.log10(lv(loud * g1) / lv(quiet * g2))) < 3)
+check("gain never clips and stays within 12 dB", np.max(np.abs(loud * g1)) <= 0.97 + 1e-6 and 10 ** (-12 / 20) - 1e-6 <= g2 <= 10 ** (12 / 20) + 1e-6)
+check("gap from the server: 0-10 s, junk ignored", [w.gap_of({"gap": g}) for g in (2, 1.5, 99, -3, "5", True, float("nan"))]
+      == [2.0, 1.5, 10.0, 0.0, 0.0, 0.0, 0.0] and w.gap_of({}) == 0.0)
+check("silent piece left alone", t.level_gain(np.zeros(r, np.float32), r) == 1.0)
+cap = {n: t.max_tokens(n) / 12 for n in (3, 120, 400)}   # seconds allowed (pieces are <= 400 characters)
+check("length cap: normal speech fits, a capped runaway fails the check (so it is retried)",
+      all(n / 15 < sec for n, sec in cap.items()) and all(t.plausible(sec, n, 0.1) > 0 for n, sec in cap.items())
+      and t.max_tokens(5000) == 2048 and t.max_tokens(1) == 96)
+import hashlib as _h, tempfile as _tf, wave as _wave
+_d = Path(_tf.mkdtemp())
+def _wav(name, ch=1, width=2, rate=24000, seconds=1.0):
+    f = _d / name
+    with _wave.open(str(f), "wb") as x:
+        x.setnchannels(ch); x.setsampwidth(width); x.setframerate(rate); x.writeframes(b"\0" * int(rate * seconds) * ch * width)
+    return f
+def _refused(f, cap=60):
+    try:
+        w.checked_wav(f, cap)
+        return False
+    except RuntimeError:
+        return True
+playlist = _d / "list.wav"; playlist.write_text("#EXTM3U\n#EXTINF:1,\nfile:///C:/Windows/win.ini\n")
+renamed = _d / "flac.wav"; renamed.write_bytes(b"fLaC" + b"\0" * 100)
+fake = _d / "fake.wav"; fake.write_bytes(b"RIFF\x10\0\0\0WAVEjunkjunkjunk")
+check("server audio: plain 16-bit mono WAV accepted", abs(w.checked_wav(_wav("ok.wav", seconds=2), 60) - 2) < 0.01)
+check("server audio: playlist, renamed FLAC, broken RIFF, stereo, 8-bit, odd rate, too long all refused",
+      all(_refused(f) for f in (playlist, renamed, fake, _wav("st.wav", ch=2), _wav("b8.wav", width=1),
+                                 _wav("r.wav", rate=4000), _wav("long.wav", seconds=61))))
+# wiring: a cached "voice" with the right hash but not a WAV is refused before any engine sees it
+w.VOICE_CACHE.mkdir(parents=True, exist_ok=True)
+bad = playlist.read_bytes(); hsh = _h.sha256(bad).hexdigest(); (w.VOICE_CACHE / f"{hsh}.wav").write_bytes(bad)
+try:
+    w.voice_file({"id": "0" * 32, "attempt": 1, "voice_hash": hsh}); wired = False
+except RuntimeError:
+    wired = True
+check("voice_file refuses a non-WAV reference even when its hash matches", wired)
+(w.VOICE_CACHE / f"{hsh}.wav").unlink()
+print("ALL PASS" if ok else "SOME FAILED")
+sys.exit(0 if ok else 1)

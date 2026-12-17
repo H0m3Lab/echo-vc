@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+data/
+models/
+.env
+worker.env
+docker-compose.yml
