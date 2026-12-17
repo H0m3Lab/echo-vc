@@ -5,6 +5,9 @@ versions: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- CI installs numpy, which the worker tests need.
+
 ## [0.2.4] - 2026-12-16
 
 ### Security

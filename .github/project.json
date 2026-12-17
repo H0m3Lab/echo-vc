@@ -7,12 +7,20 @@
   "features": [
     "Make a voice from a few minutes of recordings, with a consent tick",
     "Type or paste text, get an MP3 or WAV in that voice; long texts are split and joined",
+    "Mood references ([excited], [question]...) plus [pause 2s] and [breath] tags in the text",
     "Change a recording into the voice (keeps your timing and expression)",
     "Try a voice with a short sample on the page",
     "Long jobs carry on after a restart; nothing half-written ever appears",
     "Bin with restore for deleted voices; history with Run again"
   ],
-  "stack": ["Python", "FastAPI", "Qwen3-TTS", "Seed-VC", "Docker", "Windows"],
+  "stack": [
+    "Python",
+    "FastAPI",
+    "Qwen3-TTS",
+    "Seed-VC",
+    "Docker",
+    "Windows"
+  ],
   "repository": "https://github.com/H0m3Lab/echo-vc",
   "documentation": "https://github.com/H0m3Lab/echo-vc#readme",
   "changelog": "https://github.com/H0m3Lab/echo-vc/blob/main/CHANGELOG.md",
