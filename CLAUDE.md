@@ -74,7 +74,7 @@ tests/                    test_login, test_server (needs ffmpeg), test_raw, test
 | Install (server deps) | `pip install --require-hashes -r requirements.txt` |
 | Test (server, needs ffmpeg) | `pip install httpx2==2.18.1 requests==2.34.2 && python tests/test_login.py && python tests/test_server.py && python tests/test_raw.py && python tests/test_logo.py` |
 | Test in Docker | `docker build -t echo-vc:qa . && docker run --rm --user root -v $PWD:/src -w /src echo-vc:qa sh -c 'pip install -q httpx2==2.18.1 && python tests/test_server.py'` |
-| Test (worker) | `python tests/test_worker.py` |
+| Test (worker) | `pip install numpy==2.5.5 && python tests/test_worker.py` |
 | Lint | `ruff check --select E9,F63,F7,F82,F401,F841 .` |
 | Docker image | `docker build -t echo-vc:local .` |
 

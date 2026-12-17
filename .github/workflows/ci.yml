@@ -32,7 +32,7 @@ jobs:
           # httpx2 = the HTTP client FastAPI's TestClient uses (pydantic/httpx2); pinned like every test dependency
           sudo apt-get update -q && sudo apt-get install -y -q ffmpeg
           pip install --require-hashes -r requirements.txt
-          pip install httpx2==2.18.1 requests==2.34.2
+          pip install httpx2==2.18.1 requests==2.34.2 numpy==2.5.5   # numpy: worker level tests (same pin as deploy/tts-constraints.txt)
           python tests/test_login.py
           python tests/test_server.py
           python tests/test_raw.py
