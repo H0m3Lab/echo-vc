@@ -50,7 +50,7 @@ except ImportError:   # tests import this file from the repository root
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import chunker
 
-VERSION = "0.2.4"
+VERSION = "0.3.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("ECHO_VC_DATA", "/data"))
 JOBS, VOICES, TRASH, TMP = DATA / "jobs", DATA / "voices", DATA / "trash", DATA / "tmp"
@@ -58,6 +58,17 @@ JOBS, VOICES, TRASH, TMP = DATA / "jobs", DATA / "voices", DATA / "trash", DATA 
 WORKER_TOKEN = os.environ.pop("ECHO_VC_WORKER_TOKEN", "")
 if WORKER_TOKEN and len(WORKER_TOKEN) < 32:
     sys.exit("ECHO_VC_WORKER_TOKEN must be at least 32 characters (make one with: openssl rand -hex 32).")
+# 0.3.0 app-to-app API (/api/app/*): off unless this token is set; another app on the home network sends it as
+# "Authorization: Bearer <token>". Its jobs are kept apart from the owner's own (see the app API section).
+APP_TOKEN = os.environ.pop("ECHO_VC_APP_TOKEN", "")
+if APP_TOKEN and len(APP_TOKEN) < 32:
+    sys.exit("ECHO_VC_APP_TOKEN must be at least 32 characters (make one with: openssl rand -hex 32).")
+APP_VOICES = {x.strip() for x in os.environ.get("ECHO_VC_APP_VOICES", "").split(",") if x.strip()}   # empty = all
+MAX_APP_ACTIVE = int(os.environ.get("ECHO_VC_APP_MAX_ACTIVE", "2"))
+MAX_APP_HELD = 10             # finished app jobs kept at once (the app downloads, then deletes them)
+APP_MAX_TEXT = int(os.environ.get("ECHO_VC_APP_MAX_TEXT", "60000"))
+APP_KEEP_HOURS = int(os.environ.get("ECHO_VC_APP_KEEP_HOURS", "24"))
+MAX_APP_AUDIO_MB = 500
 WORKER_NAME = os.environ.get("ECHO_VC_WORKER_NAME", "the GPU PC")
 LEASE_SECONDS = int(os.environ.get("ECHO_VC_LEASE_SECONDS", "900"))   # the worker renews it every 20 seconds
 MAX_ATTEMPTS = int(os.environ.get("ECHO_VC_MAX_ATTEMPTS", "3"))       # claims in a row without a new finished piece
@@ -478,6 +489,8 @@ def fail_locked(job: dict, msg: str) -> None:
     """Failed. Inputs stay (a failed Convert can be run again); only the try sample is dropped."""
     job.update(status="failed", stage="Failed", error=msg[:500], finished=time.time(), lease=None, waiting=False)
     save_job(job)
+    if job.get("app"):
+        forget_text(job)
     if job["kind"] == "transcribe":
         v = voices.get(job["voice_id"])
         r = ref_of(v, job.get("mood", "calm")) if v else None
@@ -489,11 +502,21 @@ def fail_locked(job: dict, msg: str) -> None:
             save_voice(v)
 
 
+def forget_text(job: dict) -> None:
+    """App jobs: the text is not kept once the job is done or failed (the calling app keeps its own copy). Only the
+    timings file still holds each piece's words, for the app's captions; it goes with the job (the app deletes the
+    job after downloading, at most ECHO_VC_APP_KEEP_HOURS)."""
+    for name in ("chunks.json", "text.txt"):
+        (job_dir(job["id"]) / name).unlink(missing_ok=True)
+
+
 # ---------- housekeeping ----------
 def housekeeping() -> None:
     now = time.time()
     with lock:
         for j in list(jobs.values()):
+            if j.get("app") and j["status"] == "ready" and now - j["created"] > APP_KEEP_HOURS * 3600:
+                fail_locked(j, f"{WORKER_NAME} did not start this narration within {APP_KEEP_HOURS} hours.")
             if j["status"] == "working" and j.get("lease") and j["lease"] < now:
                 if int(j.get("strikes") or 0) >= MAX_ATTEMPTS:
                     fail_locked(j, f"{WORKER_NAME} stopped answering {MAX_ATTEMPTS} times without finishing more of this job. "
@@ -505,7 +528,7 @@ def housekeeping() -> None:
                 continue
             age = now - j["finished"]
             short = j["kind"] in ("try", "transcribe")   # not history: gone after an hour
-            if (short and age > PREVIEW_MINUTES * 60) or age > KEEP_DAYS * 86400:
+            if (short and age > PREVIEW_MINUTES * 60) or age > KEEP_DAYS * 86400 or (j.get("app") and age > APP_KEEP_HOURS * 3600):
                 jobs.pop(j["id"], None)
                 shutil.rmtree(job_dir(j["id"]), ignore_errors=True)
         for v in list(voices.values()):
@@ -679,15 +702,18 @@ HOST_V6 = re.compile(r"\[([0-9a-f:.]+)\](?::\d{1,5})?\Z")
 HOST_NAME = re.compile(r"([a-z0-9._-]+)(?::\d{1,5})?\Z")
 SMALL = 64 * 1024
 # Bigger bodies only on these routes, and only after the sign-in (or worker token) check passed.
-BIG_ROUTES = [(re.compile(r"^/api/voices/[a-f0-9]{32}/clips\Z"), MAX_UPLOAD_MB << 20, False),
-              (re.compile(r"^/api/jobs/convert\Z"), MAX_UPLOAD_MB << 20, False),
-              (re.compile(r"^/api/jobs/speak\Z"), 2 << 20, False),
-              (re.compile(r"^/api/worker/jobs/[a-f0-9]{32}/preview\Z"), 4 << 20, True)]
+BIG_ROUTES = [(re.compile(r"^/api/voices/[a-f0-9]{32}/clips\Z"), MAX_UPLOAD_MB << 20, "ui"),
+              (re.compile(r"^/api/jobs/convert\Z"), MAX_UPLOAD_MB << 20, "ui"),
+              (re.compile(r"^/api/jobs/speak\Z"), 2 << 20, "ui"),
+              (re.compile(r"^/api/worker/jobs/[a-f0-9]{32}/preview\Z"), 4 << 20, "worker"),
+              (re.compile(r"^/api/worker/jobs/[a-f0-9]{32}/app-audio\Z"), MAX_APP_AUDIO_MB << 20, "worker"),
+              (re.compile(r"^/api/worker/jobs/[a-f0-9]{32}/app-timings\Z"), 8 << 20, "worker"),
+              (re.compile(r"^/api/app/speak\Z"), 2 << 20, "app")]
 
 
-def body_limit(path: str, worker: bool) -> int:
-    for rx, limit, for_worker in BIG_ROUTES:
-        if for_worker == worker and rx.match(path):
+def body_limit(path: str, who: str) -> int:
+    for rx, limit, for_who in BIG_ROUTES:
+        if for_who == who and rx.match(path):
             return limit
     return SMALL
 
@@ -724,12 +750,22 @@ async def guard(request: Request, call_next):
     if "\\" in path or any(seg in (".", "..") for seg in path.split("/")) or "//" in path:
         return JSONResponse({"detail": "Bad path."}, status_code=400)
     worker = path.startswith("/api/worker/")
+    app_api = path.startswith("/api/app/")
+    request.state.app = False
     if worker:
         try:
             worker_auth(request.headers.get("x-worker-token"))
         except HTTPException as e:
             await asyncio.sleep(1)
             return JSONResponse({"detail": e.detail}, status_code=e.status_code)
+    elif app_api:
+        if not APP_TOKEN:
+            return headers(JSONResponse({"detail": "Not Found"}, status_code=404))
+        auth = request.headers.get("authorization", "")   # guard:allow (reads the header, holds no value)
+        if not (auth[:7] == "Bearer " and secrets.compare_digest(auth[7:].strip().encode("utf-8", "replace"), APP_TOKEN.encode())):
+            await asyncio.sleep(1)
+            return headers(JSONResponse({"detail": "Wrong or missing app token."}, status_code=401))
+        request.state.app = True
     else:
         if not host_ok(request.headers.get("host", "")):
             return JSONResponse({"detail": "Unknown host name. Add it to ECHO_VC_ALLOWED_HOSTS."}, status_code=421)
@@ -743,7 +779,8 @@ async def guard(request: Request, call_next):
             return headers(RedirectResponse("/setup" if login is None else "/login", status_code=303))
     if "transfer-encoding" in request.headers:
         return JSONResponse({"detail": "Send a Content-Length (chunked bodies are not accepted)."}, status_code=411)
-    limit = body_limit(path, worker) if (worker or request.state.signed_in) else SMALL
+    who = "worker" if worker else "app" if app_api else "ui"
+    limit = body_limit(path, who) if (worker or app_api or request.state.signed_in) else SMALL
     try:
         too_big = int(request.headers.get("content-length") or 0) > limit
     except ValueError:
@@ -1314,6 +1351,8 @@ def get_job(jid: str) -> dict:
 @app.post("/api/jobs/{jid}/rerun")
 def rerun(jid: str):
     job = get_job(jid)
+    if job.get("app"):
+        raise HTTPException(409, "This job came from another app; run it again from there.")
     if job["status"] not in ("done", "failed") or job["kind"] not in ("speak", "convert"):
         raise HTTPException(409, "This job can't be run again.")
     v = get_voice(job["voice_id"], ready=True)
@@ -1407,12 +1446,15 @@ def worker_next(x_worker_token: str | None = Header(None), x_worker_device: str 
                     continue   # an older worker would read every mood in the calm voice: leave it for a new one
                 job["ref_text"] = (refs.get("calm") or next(iter(refs.values())))["text"]
                 job["refs"] = {m: {"hash": r["sha256"], "text": r["text"]} for m, r in refs.items()}
+            if job.get("app"):   # results of an earlier attempt are never mixed with this one
+                for name in ("result.flac", "result.part", "timings.json"):
+                    (job_dir(job["id"]) / name).unlink(missing_ok=True)
             attempt = int(job.get("attempt") or 0) + 1
             job.update(status="working", lease=time.time() + LEASE_SECONDS, attempt=attempt, strikes=int(job.get("strikes") or 0) + 1,
                        started=job.get("started") or time.time(), stage=f"Starting on {WORKER_NAME}", waiting=False)
             save_job(job)
             keys = ("id", "kind", "voice_id", "voice_name", "voice_hash", "ref_text", "refs", "mood", "title", "named", "format",
-                    "total", "seed", "model", "created")
+                    "total", "seed", "model", "created", "app")
             return {"job": {**{k: job.get(k) for k in keys}, "attempt": attempt}, "keep_voices": keep}
     return {"job": None, "keep_voices": keep}
 
@@ -1516,9 +1558,13 @@ def worker_result(jid: str, attempt: int = Form(...), saved: str = Form(""), tex
                 save_voice(v)
         elif job["kind"] == "try" and not (job_dir(jid) / "preview.mp3").exists():
             raise HTTPException(400, "Send the sample first.")
+        elif job.get("app") and not ((job_dir(jid) / "result.flac").exists() and (job_dir(jid) / "timings.json").exists()):
+            raise HTTPException(400, "Send the audio and timings first.")
         if job["kind"] == "convert":
             (job_dir(jid) / "input.wav").unlink(missing_ok=True)
-        job.update(status="done", stage="Done" if job["kind"] in ("try", "transcribe") else "Saved to MyDrive",
+        if job.get("app"):
+            forget_text(job)
+        job.update(status="done", stage="Done" if job["kind"] in ("try", "transcribe") else "Ready for the app" if job.get("app") else "Saved to MyDrive",
                    saved=one_line(saved, 300), percent=100, done=job.get("total") or job.get("done"), lease=None,
                    finished=time.time(), waiting=False, seconds=round(seconds, 1) if 0 < seconds < 1e6 else None,
                    uncertain=uncertain if 0 < uncertain < 100000 else None,
@@ -1534,6 +1580,169 @@ def worker_fail(jid: str, error: str = Form(...), attempt: int = Form(...), x_wo
     with lock:
         job = claimed(jid, attempt)
         fail_locked(job, f"Failed on {WORKER_NAME}: {one_line(error, 400) or 'unknown error'}")
+    return {"ok": True}
+
+
+# ---------- app-to-app API (0.3.0) ----------
+# Another app on the home network (for example a studio app that turns scripts into videos) asks for a narration in
+# one of the voices. Only with ECHO_VC_APP_TOKEN; only jobs it made (app=1) are visible to it; at most
+# ECHO_VC_APP_MAX_ACTIVE waiting at once; the text is deleted when the job ends; the audio and timings are kept until
+# the app deletes the job, at most ECHO_VC_APP_KEEP_HOURS. Nothing is saved into the owner's folder.
+SEG_ID = re.compile(r"[A-Za-z0-9._:-]{1,40}\Z")
+
+
+class AppSegment(BaseModel):
+    id: str
+    text: str
+    pause: str = ""          # "s" short / "p" paragraph pause after this segment; "" = as the text says
+
+
+class AppSpeak(BaseModel):
+    voice: str
+    name: str = ""
+    segments: list[AppSegment]
+
+
+def app_only(request: Request) -> None:
+    if not getattr(request.state, "app", False):
+        raise HTTPException(404, "Not Found")
+
+
+def app_job(jid: str) -> dict:
+    job = get_job(jid)
+    if not job.get("app"):
+        raise HTTPException(404, "No such job.")
+    return job
+
+
+def app_public(job: dict) -> dict:
+    keys = ("id", "status", "stage", "percent", "done", "total", "error", "seconds", "model", "uncertain", "created", "finished")
+    return {k: job.get(k) for k in keys}
+
+
+@app.get("/api/app/voices")
+def app_voices(request: Request):
+    app_only(request)
+    with lock:
+        return [{"id": v["id"], "name": v["name"], "moods": [m for m in MOODS if (r := ref_of(v, m)) and r.get("text")]}
+                for v in voices.values()
+                if v.get("state") == "ready" and not v.get("deleted") and (not APP_VOICES or v["id"] in APP_VOICES)]
+
+
+@app.post("/api/app/speak")
+def app_speak(body: AppSpeak, request: Request):
+    """Segments are read in order as one narration. A piece never crosses a segment, so the app gets each segment's
+    exact time (a quotation can have its own segment)."""
+    app_only(request)
+    if APP_VOICES and body.voice not in APP_VOICES:
+        raise HTTPException(404, "No such voice.")
+    v = get_voice(body.voice, ready=True)
+    if not body.segments or len(body.segments) > 5000:
+        raise HTTPException(400, "Send between 1 and 5000 segments.")
+    if sum(len(x.text) for x in body.segments) > APP_MAX_TEXT:
+        raise HTTPException(400, f"That text is longer than {APP_MAX_TEXT:,} characters.")
+    chunks: list[dict] = []
+    for seg in body.segments:
+        if not SEG_ID.match(seg.id):
+            raise HTTPException(400, "A segment id must be 1-40 letters, digits, dots, dashes, colons or underscores.")
+        part = chunker.chunk(seg.text)
+        for c in part:
+            c["segment"] = seg.id
+        if part and seg.pause in ("s", "p"):
+            part[-1]["pause"] = seg.pause
+        chunks += part
+    if not chunks:
+        raise HTTPException(400, "There is nothing to read in that text.")
+    with lock:
+        if sum(1 for j in jobs.values() if j.get("app") and j["status"] in ACTIVE) >= MAX_APP_ACTIVE:
+            raise HTTPException(429, "This app already has jobs waiting. Try again when they are done.")
+        if sum(1 for j in jobs.values() if j.get("app") and j["status"] == "done") >= MAX_APP_HELD:
+            raise HTTPException(429, "This app has finished narrations it has not collected. Download and delete them first.")
+    named = own_name(body.name)
+    job = new_job("speak", v, title=named or "Narration for another app", fmt="flac", chunks=chunks,
+                  extra={"app": True, "named": bool(named), "voices": mood_hashes(v, chunks)})
+    return app_public(job)
+
+
+@app.get("/api/app/jobs/{jid}")
+def app_status(jid: str, request: Request):
+    app_only(request)
+    return app_public(app_job(jid))
+
+
+@app.get("/api/app/jobs/{jid}/audio")
+def app_audio(jid: str, request: Request):
+    app_only(request)
+    job = app_job(jid)
+    f = job_dir(jid) / "result.flac"
+    if job["status"] != "done" or not f.exists():
+        raise HTTPException(409, "The narration is not ready.")
+    return FileResponse(f, media_type="audio/flac")
+
+
+@app.get("/api/app/jobs/{jid}/timings")
+def app_timings(jid: str, request: Request):
+    """[{i, segment, text, start, end}] in seconds; end is where the piece's speech stops (the pause after it is not
+    included)."""
+    app_only(request)
+    job = app_job(jid)
+    f = job_dir(jid) / "timings.json"
+    if job["status"] != "done" or not f.exists():
+        raise HTTPException(409, "The narration is not ready.")
+    return JSONResponse(json.loads(f.read_text(encoding="utf-8")))
+
+
+@app.delete("/api/app/jobs/{jid}")
+def app_delete(jid: str, request: Request):
+    """Removes the job and everything it made; a waiting or running job is cancelled (the worker stops at its next
+    report)."""
+    app_only(request)
+    with lock:
+        job = app_job(jid)
+        if job["status"] in ACTIVE:
+            fail_locked(job, "Cancelled by the app.")
+        jobs.pop(jid, None)
+        shutil.rmtree(job_dir(jid), ignore_errors=True)
+    return {"ok": True}
+
+
+@app.post("/api/worker/jobs/{jid}/app-audio")
+async def worker_app_audio(jid: str, request: Request, attempt: int, x_worker_token: str | None = Header(None)):
+    worker_auth(x_worker_token)
+    job = claimed(jid, attempt)
+    if not job.get("app"):
+        raise HTTPException(400, "Only app jobs send their audio here.")
+    tmp = job_dir(jid) / "result.part"
+    await receive_file(request, tmp)
+    with tmp.open("rb") as fh:
+        magic = fh.read(4)
+    if magic != b"fLaC":
+        tmp.unlink(missing_ok=True)
+        raise HTTPException(400, "The narration is not a FLAC file.")
+    tmp.replace(job_dir(jid) / "result.flac")
+    return {"ok": True}
+
+
+@app.post("/api/worker/jobs/{jid}/app-timings")
+async def worker_app_timings(jid: str, request: Request, attempt: int, x_worker_token: str | None = Header(None)):
+    worker_auth(x_worker_token)
+    job = claimed(jid, attempt)
+    if not job.get("app"):
+        raise HTTPException(400, "Only app jobs send timings.")
+    try:
+        items = json.loads((await request.body()).decode("utf-8"))
+        chunks = json.loads((job_dir(jid) / "chunks.json").read_text(encoding="utf-8"))["chunks"]
+        if not isinstance(items, list) or len(items) != len(chunks):
+            raise ValueError
+        out = []
+        for n, (t, c) in enumerate(zip(items, chunks)):
+            start, end = float(t["start"]), float(t["end"])
+            if int(t["i"]) != n or not (0 <= start <= end < 1e6):
+                raise ValueError
+            out.append({"i": n, "segment": c.get("segment"), "text": c["text"], "start": round(start, 3), "end": round(end, 3)})
+    except (ValueError, KeyError, TypeError, OSError):
+        raise HTTPException(400, "The timings don't match this job's pieces.") from None
+    write_json(job_dir(jid) / "timings.json", out)   # a JSON list
     return {"ok": True}
 
 

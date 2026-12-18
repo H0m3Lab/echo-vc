@@ -93,6 +93,11 @@ notepad C:\Echo-VC\worker.env      # from worker.env.example: ECHO_VC_URL + ECHO
 | `ECHO_VC_MAX_CONVERT_MINUTES` | 120 | longest recording to change |
 | `ECHO_VC_BIN_DAYS` | 30 | days a deleted voice stays in the bin |
 | `ECHO_VC_KEEP_DAYS` | 365 | days history (and the text, for Run again) is kept |
+| `ECHO_VC_APP_TOKEN` | (empty = off) | turns on the app-to-app API (`/api/app/*`, `Authorization: Bearer`), 32+ characters |
+| `ECHO_VC_APP_VOICES` | (all) | comma-separated voice ids the app API may use |
+| `ECHO_VC_APP_MAX_ACTIVE` | 2 | app jobs waiting or running at once |
+| `ECHO_VC_APP_MAX_TEXT` | 60000 | characters in one app narration |
+| `ECHO_VC_APP_KEEP_HOURS` | 24 | hours a finished app job's audio and timings are kept if the app never deletes them |
 | `ECHO_VC_MAX_ATTEMPTS` | 3 | worker claims in a row without progress before a job fails |
 | `ECHO_VC_LEASE_SECONDS` | 900 | how long a silent worker keeps a job |
 | Worker: `ECHO_VC_URL`, `ECHO_VC_WORKER_TOKEN`, `ECHO_VC_SAVE_DIR`, `ECHO_VC_GPU_WAIT_SECONDS`, `ECHO_VC_KEEP_FAILED_DAYS` | | see `deploy/worker.env.example` |

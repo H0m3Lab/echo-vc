@@ -167,5 +167,31 @@ except RuntimeError:
     wired = True
 check("voice_file refuses a non-WAV reference even when its hash matches", wired)
 (w.VOICE_CACHE / f"{hsh}.wav").unlink()
+
+# 0.3.0: callers that add headers (sample and app uploads) keep the worker token; app jobs send to the server
+seen = {}
+class _R:
+    status_code = 200
+    def raise_for_status(self): pass
+def _fake(method, url, headers=None, allow_redirects=None, **kw):
+    seen.update(method=method, url=url, headers=headers, kw=kw); return _R()
+_orig = w.requests.request
+w.requests.request = _fake
+w.api("POST", "/api/worker/jobs/x/preview", data=b"abc", headers={**w.H, "Content-Length": "3"})
+check("api() takes caller headers (was: multiple values for headers)", seen["headers"]["Content-Length"] == "3" and seen["headers"]["X-Worker-Token"] == w.H["X-Worker-Token"])
+w.api("GET", "/api/worker/next")
+check("api() default headers are the worker's", seen["headers"] is w.H)
+w.send({"id": "a" * 32, "attempt": 2}, "app-timings", b"[]", "application/json")
+check("send() posts the body with type, length and attempt", seen["url"].endswith("/app-timings") and seen["kw"]["params"] == {"attempt": 2}
+      and seen["headers"]["Content-Type"] == "application/json" and seen["headers"]["Content-Length"] == "2")
+class _Gone(_R):
+    status_code = 409
+w.requests.request = lambda *a, **k: _Gone()
+try:
+    w.send({"id": "a" * 32, "attempt": 2}, "app-audio", b"x", "audio/flac"); lost = False
+except w.Lost:
+    lost = True
+check("send(): a job the server took back -> Lost", lost)
+w.requests.request = _orig
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

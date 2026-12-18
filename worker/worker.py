@@ -68,7 +68,8 @@ class Lost(Exception):
 
 def api(method: str, path: str, **kw) -> requests.Response:
     kw.setdefault("timeout", 60)
-    r = requests.request(method, f"{URL}{path}", headers=H, allow_redirects=False, **kw)
+    hdrs = kw.pop("headers", None) or H     # callers that send a body add Content-Type/Length to H
+    r = requests.request(method, f"{URL}{path}", headers=hdrs, allow_redirects=False, **kw)
     if 300 <= r.status_code < 400:
         r.close()
         raise requests.HTTPError(f"unexpected redirect {r.status_code} from the server", response=r)
@@ -357,7 +358,8 @@ def place(name: str, src: Path) -> Path:
 def encode(src: Path, dest: Path, fmt: str, label: str, normalize: bool = True, bitrate: str = "192k") -> None:
     """Final file: loudness evened out (speech level), MP3 or WAV, labelled as AI-generated in its comment tag."""
     af = ["-af", "loudnorm=I=-16:TP=-1.5:LRA=11"] if normalize else []
-    codec = ["-c:a", "libmp3lame", "-b:a", bitrate, "-id3v2_version", "3"] if fmt == "mp3" else ["-c:a", "pcm_s16le"]
+    codec = (["-c:a", "libmp3lame", "-b:a", bitrate, "-id3v2_version", "3"] if fmt == "mp3"
+             else ["-c:a", "flac"] if fmt == "flac" else ["-c:a", "pcm_s16le"])
     p = subprocess.run([FFMPEG, "-nostdin", "-y", "-v", "error", "-protocol_whitelist", "file", "-f", "wav", "-i", str(src), *af, "-ar", "44100" if fmt == "mp3" else "24000",
                         *codec, "-metadata", f"comment={label}", "-metadata", "title=" + dest.stem[:100], str(dest)],
                        capture_output=True, text=True, timeout=3600, env=child_env())
@@ -556,6 +558,16 @@ def report(job: dict, **data) -> None:
     log(f"{job['id']}: the server could not be told; it will hand the job out again")
 
 
+def send(job: dict, what: str, data, ctype: str, size: int | None = None) -> None:
+    """An app job's result to the server (raw body). Lost when the server no longer gives us the job."""
+    n = size if size is not None else len(data)
+    r = api("POST", f"/api/worker/jobs/{job['id']}/{what}", params={"attempt": job["attempt"]}, data=data,
+            headers={**H, "Content-Type": ctype, "Content-Length": str(n)}, timeout=600)
+    if r.status_code in (404, 409):
+        raise Lost()
+    r.raise_for_status()
+
+
 def mark_saved(d: Path, saved: Path, extra: dict) -> None:
     """Remember in the work folder that the file is in MyDrive, so a re-claim (lost result report) only reports it."""
     try:
@@ -582,7 +594,8 @@ def label(model: str) -> str:
 def run_job(job: dict) -> None:
     jid = str(job.get("id"))
     if not ID.match(jid) or job.get("kind") not in ("speak", "try", "convert", "transcribe") \
-            or not isinstance(job.get("attempt"), int) or job.get("format") not in ("mp3", "wav"):
+            or not isinstance(job.get("attempt"), int) or job.get("format") not in ("mp3", "wav", "flac") \
+            or (job.get("format") == "flac") != bool(job.get("app")):
         log(f"server sent an invalid job: {jid}")
         return
     d = WORK / jid
@@ -613,12 +626,22 @@ def run_job(job: dict) -> None:
             wanted = job_refs(job)
             job["chunks"] = [{"text": c["text"][:2000], "pause": "p" if c.get("pause") == "p" else "s",
                               "mood": c.get("mood") if isinstance(c.get("mood"), str) else "calm", "gap": gap_of(c)} for c in chunks]
+            (d / "chunks.json").unlink(missing_ok=True)   # the text lives on in spec.json until this folder goes
             if any(c["mood"] not in wanted for c in job["chunks"]):
                 raise RuntimeError("a part of the text needs a mood the server sent no recording for")
             refs = {m: {"wav": str(voice_file(job, m, r["hash"])), "text": r["text"], "hash": r["hash"]} for m, r in wanted.items()}
             joined, model, dev = run_tts(job, d, refs)
-            progress(job, "Saving to MyDrive" if kind == "speak" else "Sending the sample", device=dev, model=model)
-            if kind == "try":
+            progress(job, "Sending to the app" if job.get("app") else "Saving to MyDrive" if kind == "speak" else "Sending the sample",
+                     device=dev, model=model)
+            if job.get("app"):   # 0.3.0: another app asked; the audio and timings go back to the server, not to MyDrive
+                enc = d / "final.flac"
+                encode(joined, enc, "flac", label(model))
+                send(job, "app-timings", (Path(str(joined) + ".timings.json")).read_bytes(), "application/json")
+                with enc.open("rb") as fh:
+                    send(job, "app-audio", fh, "audio/flac", enc.stat().st_size)
+                report(job, saved="sent to the app", device=dev, model=model, seconds=f"{wav_seconds(joined):.1f}",
+                       uncertain=job.get("uncertain", 0))
+            elif kind == "try":
                 enc = d / "preview.mp3"
                 encode(joined, enc, "mp3", label(model), bitrate="96k")
                 with enc.open("rb") as fh:
@@ -650,12 +673,19 @@ def run_job(job: dict) -> None:
         shutil.rmtree(d, ignore_errors=True)
     except Lost:
         log(f"{jid}: the server no longer gives us this job; stopped")
+        if job.get("app"):
+            shutil.rmtree(d, ignore_errors=True)   # app jobs keep no text behind (finished pieces stay, by hash)
     except Exception as e:
-        log(f"{jid} failed: {e}")
+        log(f"{jid} failed: {e.__class__.__name__}" if job.get("app") else f"{jid} failed: {e}")
+        if job.get("app"):
+            shutil.rmtree(d, ignore_errors=True)
         if saved is not None:
             return
+        msg = str(e)[:400]
+        if job.get("app") and any(c["text"][:24] in msg for c in job.get("chunks") or [] if len(c["text"]) >= 8):
+            msg = f"{e.__class__.__name__} while reading the text"   # never send the app's text back in an error
         try:
-            api("POST", f"/api/worker/jobs/{jid}/fail", timeout=30, data={"error": str(e)[:400], "attempt": job["attempt"]})
+            api("POST", f"/api/worker/jobs/{jid}/fail", timeout=30, data={"error": msg, "attempt": job["attempt"]})
         except requests.RequestException:
             pass
 
@@ -664,6 +694,14 @@ def clean_work() -> None:
     """Work folders of failed jobs after KEEP_FAILED_DAYS, finished pieces not used for 14 days, and hidden partial
     files in the save folder older than an hour. Only names this app makes."""
     now = time.time()
+    if WORK.is_dir():   # the text of a job cut off by a crash or power cut (runs at start and between jobs only)
+        for d in WORK.iterdir():
+            if ID.match(d.name) and d.is_dir() and not d.is_symlink():
+                for name in ("spec.json", "chunks.json"):
+                    try:
+                        (d / name).unlink(missing_ok=True)
+                    except OSError:
+                        pass
     if KEEP_FAILED_DAYS > 0 and WORK.is_dir():
         for d in WORK.iterdir():
             try:

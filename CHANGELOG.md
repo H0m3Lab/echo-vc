@@ -5,7 +5,22 @@ versions: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-18
+
+### Added
+- App-to-app API (`/api/app/*`), off unless `ECHO_VC_APP_TOKEN` is set: another app on the home network lists the
+  voices, asks for a narration as ordered segments (a piece never crosses a segment), follows its progress, downloads
+  the FLAC and the time of every piece, and deletes the job. Only jobs it made are visible to it
+  (`ECHO_VC_APP_VOICES`, `ECHO_VC_APP_MAX_ACTIVE`, `ECHO_VC_APP_MAX_TEXT`, `ECHO_VC_APP_KEEP_HOURS`). Its text is
+  deleted when the job ends (each piece's words stay only in the timings, until the app deletes the job or
+  `ECHO_VC_APP_KEEP_HOURS` pass); its audio is not saved into the save folder. An app job not started within that time
+  fails; at most 10 finished app jobs are held; the worker deletes leftover job text after a crash. History shows these jobs; Run again is
+  refused for them.
+- The worker records where each piece starts and ends when it joins them.
+
 ### Fixed
+- The worker could not send a "Try" sample back: a request with its own headers failed with "multiple values for
+  headers" (since 0.2.4).
 - CI installs numpy, which the worker tests need.
 
 ## [0.2.4] - 2026-12-16

@@ -135,17 +135,20 @@ def main() -> int:
     out, tmp_out = Path(spec["out"]), Path(spec["out"] + ".tmp.wav")
     rate = sf.info(str(pieces / f"{keys[0]}.wav")).samplerate
     total = 0.0
+    timings = []                     # where each piece's speech starts and ends in the joined file (0.3.0)
     with sf.SoundFile(str(tmp_out), "w", samplerate=rate, channels=1, subtype="PCM_16") as fh:
-        for k, c in zip(keys, spec["chunks"]):
+        for n, (k, c) in enumerate(zip(keys, spec["chunks"])):
             data, r = sf.read(str(pieces / f"{k}.wav"), dtype="float32")
             if r != rate:
                 raise RuntimeError("pieces have different sample rates")
             data = (data.reshape(-1) * level_gain(data.reshape(-1), rate)).astype(np.float32)
             fh.write(data)
+            timings.append({"i": n, "start": round(total, 3), "end": round(total + len(data) / rate, 3)})
             gap = np.zeros(int(rate * (PAUSE.get(c.get("pause"), 0.15) + float(c.get("gap") or 0))), dtype=np.float32)
             fh.write(gap)
             total += len(data) / rate + len(gap) / rate
     os.replace(tmp_out, out)
+    Path(spec["out"] + ".timings.json").write_text(json.dumps(timings), encoding="utf-8")
     print(json.dumps({"seconds": round(total, 1), "uncertain": sum(1 for k in keys if k in uncertain)}), flush=True)
     return 0
 

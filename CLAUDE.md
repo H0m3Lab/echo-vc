@@ -25,6 +25,14 @@ Two programs that talk over HTTPS; the worker only makes outgoing calls. Built o
   `vc_engine.py` -> Seed-VC `inference.py` (venv-vc; Seed-VC is GPL-3.0, installed by setup at a pinned commit,
   never vendored). Encodes with ffmpeg (loudnorm, "AI-generated voice" comment), saves into `ECHO_VC_SAVE_DIR`.
 
+App API (0.3.0, `/api/app/*`, only with `ECHO_VC_APP_TOKEN`, bearer checked in `guard`, then `app_only()` in each
+route): `speak` jobs with `app=1`, `format=flac`, chunks carry `segment` (never merged across segments). The worker
+uploads `app-timings` (from `joined.wav.timings.json`) and `app-audio` (FLAC) instead of saving into the save folder;
+`forget_text()` deletes chunks/text when the job ends (timings.json keeps the piece words until the job is deleted);
+housekeeping fails unstarted app jobs and removes finished ones after `ECHO_VC_APP_KEEP_HOURS`; the worker deletes
+every work folder's spec.json/chunks.json in `clean_work()` (crash leftovers).
+An app token never sees a job without `app=1` (404).
+
 Job kinds: `speak` (text), `try` (one sample sentence, sent back and kept an hour), `convert` (recording),
 `transcribe` (writes down what is said in a voice's reference). States: `ready` -> `working` (lease + attempt) ->
 `done` / `failed`. `strikes` counts claims without a newly finished piece; the job fails after
@@ -64,7 +72,7 @@ deploy/                   worker PC: setup-env.ps1, install-task.ps1, lock-folde
 docs/reading-script.md    what to read aloud when recording a voice
 docs/reading-script-moods.md   one part per mood (for mood recordings)
 docs/tagging-guide-for-chatgpt.md   tag rules to paste into a chat assistant that writes scripts
-tests/                    test_login, test_server (needs ffmpeg), test_raw, test_worker
+tests/                    test_login, test_server (needs ffmpeg), test_raw, test_app_api, test_worker
 ```
 
 ## Commands
@@ -72,7 +80,7 @@ tests/                    test_login, test_server (needs ffmpeg), test_raw, test
 | Task | Command |
 |---|---|
 | Install (server deps) | `pip install --require-hashes -r requirements.txt` |
-| Test (server, needs ffmpeg) | `pip install httpx2==2.18.1 requests==2.34.2 && python tests/test_login.py && python tests/test_server.py && python tests/test_raw.py && python tests/test_logo.py` |
+| Test (server, needs ffmpeg) | `pip install httpx2==2.18.1 requests==2.34.2 && python tests/test_login.py && python tests/test_server.py && python tests/test_raw.py && python tests/test_logo.py && python tests/test_app_api.py` |
 | Test in Docker | `docker build -t echo-vc:qa . && docker run --rm --user root -v $PWD:/src -w /src echo-vc:qa sh -c 'pip install -q httpx2==2.18.1 && python tests/test_server.py'` |
 | Test (worker) | `pip install numpy==2.5.5 && python tests/test_worker.py` |
 | Lint | `ruff check --select E9,F63,F7,F82,F401,F841 .` |
@@ -119,6 +127,9 @@ CHANGELOG line.
   checks the SHA-256 (integrity only: the server sends both), caches it in an ACL-locked `voices\` and deletes what the
   server no longer lists. Every audio file from the server must pass `checked_wav()` (plain 16-bit mono WAV, length cap)
   before an engine opens it, so a hostile file never reaches soundfile/librosa/ffmpeg.
+- App API: bearer token only (no cookie, no host check: it is reached over a docker network); routes 404 when the
+  token is unset; only `app=1` jobs; text cap + `ECHO_VC_APP_MAX_ACTIVE`; audio/timings uploads only from the worker
+  holding the job (attempt), FLAC magic checked, timings must match the job's pieces.
 - Routes: public: GET `/login`, `/setup`, `/style.css`, `/fonts/*`, `/api/status` (version only), `/logo.svg`, `/apple-touch-icon.png`, POST `/api/setup`,
   `/api/login`. Signed in: everything else. `/api/worker/*`: token + attempt number. No `/docs`.
 - Never hardcode private values; use `example.org` / `192.0.2.10` placeholders.
