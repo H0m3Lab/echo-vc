@@ -51,7 +51,7 @@ except ImportError:   # tests import this file from the repository root
     import chunker
 
 # --- Settings: read from the environment here and nowhere else ---
-VERSION = "0.3.0"
+VERSION = "0.3.1"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("ECHO_VC_DATA", "/data"))
 JOBS, VOICES, TRASH, TMP = DATA / "jobs", DATA / "voices", DATA / "trash", DATA / "tmp"
@@ -671,7 +671,8 @@ def session_ok(value: str | None, login: dict | None) -> bool:
     try:
         user, exp, sig = base64.urlsafe_b64decode(value.encode()).decode().rsplit("|", 2)
         want = hmac.new(bytes.fromhex(login["session_key"]), f"{user}|{exp}".encode(), hashlib.sha256).hexdigest()
-        return hmac.compare_digest(sig, want) and user == login["user"] and int(exp) > time.time()
+        # as bytes: comparing text raises an error on other than plain ASCII, and the cookie is the visitor's to change
+        return hmac.compare_digest(sig.encode(), want.encode()) and user == login["user"] and int(exp) > time.time()
     except (ValueError, UnicodeDecodeError, KeyError):
         return False
 
@@ -794,8 +795,13 @@ def host_ok(host_header: str) -> bool:
         return False
 
 
+# Every answer, refusals too, carries the browser protections. Proven: tests/test_server.py "protection headers on every answer".
 @app.middleware("http")
 async def guard(request: Request, call_next):
+    return headers(await checked(request, call_next))
+
+
+async def checked(request: Request, call_next):
     """Before any handler, in this order: path shape; then who is asking: worker token (worker API), app token (app
     API), or browser: host name + X-Echo-VC header on every change (CSRF) + sign-in; then the body size: 64 KB
     everywhere except
@@ -848,7 +854,7 @@ async def guard(request: Request, call_next):
         return JSONResponse({"detail": f"Too large (at most {limit >> 20 or 1} MB here)."}, status_code=413)
     request.state.body_limit = limit
     resp = await call_next(request)
-    return resp if worker else headers(resp)
+    return resp
 
 
 # Browser protections: no framing, no guessing of file types, no content from other sites. Inline scripts are allowed
@@ -1033,9 +1039,10 @@ def list_voices():
 def add_voice(body: NewVoice):
     if not body.consent:
         raise HTTPException(400, "Tick the box first: only clone your own voice, or a voice you have permission for.")
+    name = voice_name(body.name)   # checked before the folder is made, so a refused name leaves nothing behind
     vid = new_id()
     voice_dir(vid).mkdir(parents=True)
-    v = {"id": vid, "name": voice_name(body.name), "state": "empty", "error": None, "created": time.time(),
+    v = {"id": vid, "name": name, "state": "empty", "error": None, "created": time.time(),
          "deleted": None, "clips": [], "ref": None, "prep_job": None,
          "consent": {"text": CONSENT, "at": time.time()}}
     with lock:
@@ -1149,8 +1156,7 @@ async def _add_clip(v: dict, request: Request):
     return {**public_voice(v), "added_as": auto or ("calm" if first else None)}
 
 
-# Removes one recording for good. Refused when the finished reference or a mood comes from it. A first reference that is
-# still being cut is not noticed here.
+# Removes one recording for good. Refused when the reference or a mood comes from it, or the reference is still being cut.
 # Proven: tests/test_server.py "recording of a mood can't be removed".
 @app.delete("/api/voices/{vid}/clips/{cid}")
 def delete_clip(vid: str, cid: str):
@@ -1159,6 +1165,8 @@ def delete_clip(vid: str, cid: str):
         clip = next((c for c in v["clips"] if c["id"] == cid), None)
         if not clip:
             raise HTTPException(404, "No such recording.")
+        if v.get("ref_pending"):   # Proven: tests/test_server.py "no recording removed while the reference is being cut"
+            raise HTTPException(409, "The voice is being prepared from its recordings. Try again in a moment.")
         if (v.get("ref") or {}).get("clip") == cid:
             raise HTTPException(409, "The reference part comes from this recording. Pick the reference from another one first.")
         used = [m for m, r in (v.get("moods") or {}).items() if r.get("clip") == cid]
@@ -1454,6 +1462,8 @@ def rerun(jid: str):
     if not (d / "input.wav").exists():
         raise HTTPException(410, "The recording was removed after the job finished. Upload it again.")
     with lock:   # a failed Convert: same job again (its recording is still here)
+        if sum(1 for j in jobs.values() if j["status"] in ACTIVE) >= MAX_ACTIVE:
+            raise HTTPException(429, "Too many jobs are waiting. Try again when some are done.")
         job.update(status="ready", stage=f"Waiting for {WORKER_NAME}", error=None, finished=None, strikes=0, attempt=0,
                    voice_id=v["id"], voice_name=v["name"], voice_hash=v["ref"]["sha256"], ref_text=v["ref"]["text"])
         save_job(job)

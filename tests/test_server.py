@@ -355,5 +355,33 @@ check("speak with a pause: no mood needed, gap stored in the pieces", r.status_c
 c.delete(f"/api/jobs/{r.json()['id']}", headers=H)
 check("only whitespace -> no chunks", chunker.chunk(" \n\n ​ ") == [])
 
+
+# ---- 0.3.1: standards round
+import base64 as _b64, asyncio as _aio
+def raw_get(path, cookie=None):
+    """Straight into the app: the test client would tidy ".." out of the path before sending it."""
+    got = {}
+    async def send(m):
+        if m["type"] == "http.response.start":
+            got.update(status=m["status"], headers={k.decode().lower(): x.decode() for k, x in m["headers"]})
+    async def receive():
+        first = not got.get("asked"); got["asked"] = True
+        return {"type": "http.request", "body": b"", "more_body": False} if first else {"type": "http.disconnect"}
+    hdrs = [(b"host", b"localhost")] + ([(b"cookie", f"{s.COOKIE}={cookie}".encode())] if cookie else [])
+    _aio.run(s.app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "GET", "scheme": "http",
+                    "path": path, "raw_path": path.encode(), "query_string": b"", "root_path": "", "headers": hdrs,
+                    "client": ("203.0.113.9", 1), "server": ("localhost", 80)}, receive, send))
+    return got
+check("a cookie with a non-ASCII signature is refused, not an error (401)",
+      raw_get("/api/jobs", _b64.urlsafe_b64encode("admin|9999999999|\u00e9\u00e9".encode()).decode())["status"] == 401)
+_need = ("x-frame-options", "x-content-type-options", "referrer-policy", "content-security-policy")
+check("protection headers on every answer (page, sign-in, refusals)", all(all(h in raw_get(p)["headers"] for h in _need)
+      for p in ("/login", "/style.css", "/api/jobs", "/api/worker/next", "/fonts/../index.html")))
+_n = len(list(s.VOICES.iterdir()))
+check("a voice without a name leaves no folder", c.post("/api/voices", json={"name": " ", "consent": True}, headers=H).status_code == 400 and len(list(s.VOICES.iterdir())) == _n)
+_v = next(x for x in s.voices.values() if x["clips"])
+_v["ref_pending"] = True
+check("no recording removed while the reference is being cut", c.delete(f"/api/voices/{_v['id']}/clips/{_v['clips'][0]['id']}", headers=H).status_code == 409 and _v["clips"])
+_v.pop("ref_pending")
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

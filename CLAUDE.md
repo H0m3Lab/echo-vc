@@ -94,6 +94,8 @@ CHANGELOG line.
 
 ## Conventions
 
+- The container runs read-only without capabilities (`docker-compose.example.yml`): write only to `/data`; `/tmp` is small
+  memory. `guard()` puts the browser protections on every answer; `checked()` holds the checks.
 - Plain-language user messages; every failure ends in `failed` (job) or `failed` + `error` (voice).
 - Child processes get `child_env()` (allow-list, never `ECHO_VC_*`, offline Hugging Face), below-normal priority.
 - Every download is pinned: server packages by hash, base image by digest, worker packages by version, models by

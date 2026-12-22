@@ -5,8 +5,26 @@ versions: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-22
+
+### Security
+- A session cookie with a non-ASCII signature gave an error page (500). It is refused like any other wrong cookie.
+- The browser protections (no framing, no foreign content) are on every answer, refusals included.
+
+### Fixed
+- A voice without a name was refused but left an empty folder.
+- A recording could be removed while the voice's reference was still being cut from it.
+- Run again on a failed Convert ignored the limit on waiting jobs.
+
+### Changed
+- The Compose example runs the container locked down: read-only file system, no Linux capabilities, no new privileges,
+  logs capped at 30 MB. **If you copy these lines into your own compose file, copy all of them**: `read_only` needs the
+  `tmpfs: [/tmp]` line. Keep the data folder writable for user 99:100.
+- The Docker health check no longer goes through a proxy set for the container, and reads the whole answer.
+- CI runs the logo test as well.
+
 ### Docs
-- Plain-English code comments, section by section (no code changes).
+- Plain-English code comments, section by section.
 
 ## [0.3.0] - 2026-12-18
 

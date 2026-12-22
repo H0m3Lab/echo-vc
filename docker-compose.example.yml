@@ -2,9 +2,15 @@
 services:
   echo-vc:
     build: .
-    image: echo-vc:0.1.0
+    image: echo-vc:0.3.1
     container_name: echo-vc
     restart: unless-stopped
+    # The container can change nothing but /data, and holds no special rights
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: {driver: json-file, options: {max-size: "10m", max-file: "3"}}
     env_file: .env
     environment:
       ECHO_VC_WORKER_NAME: GPU PC
