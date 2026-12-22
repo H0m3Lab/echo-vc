@@ -1,3 +1,5 @@
+<p align="center"><img src="app/static/logo.svg" alt="Echo-VC logo" width="120"></p>
+
 # Echo-VC
 
 A voice clone at home. Make a voice from a few recordings, then:
@@ -63,11 +65,12 @@ before joining, so a switch between moods does not jump in volume.
 git clone https://github.com/H0m3Lab/echo-vc && cd echo-vc
 cp docker-compose.example.yml docker-compose.yml   # set ECHO_VC_ALLOWED_HOSTS
 cp .env.example .env                               # ECHO_VC_WORKER_TOKEN=$(openssl rand -hex 32)
+mkdir -p data && sudo chown 99:100 data            # or your data path; the app runs as user 99, group 100
 docker network create apps 2>/dev/null; docker compose up -d --build
 ```
 
 Open the page right away: **the first visitor creates the admin login**. Put it behind your https reverse proxy
-(the worker requires https) and keep it on your home network.
+(container port 8797; the worker requires https) and keep it on your home network.
 
 ### Worker (Windows 10/11, NVIDIA GPU, Python 3.12 for all users)
 
