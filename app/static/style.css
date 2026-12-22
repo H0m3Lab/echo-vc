@@ -1,3 +1,4 @@
+/* One style sheet for every page. Public (the sign-in page needs it). Fonts are served by the app itself, never by another site. */
 @font-face{font-family:Montserrat;font-weight:700;src:url(fonts/montserrat-latin.woff2) format("woff2");font-display:swap}
 @font-face{font-family:"Playfair Display";font-weight:400;src:url(fonts/playfair-display-latin.woff2) format("woff2");font-display:swap}
 :root{--bg:#f6f4ef;--card:#fff;--ink:#1d1d1f;--mute:#6b6b70;--line:#e3dfd6;--accent:#3b5bdb;--ok:#2b8a3e;--bad:#c92a2a}

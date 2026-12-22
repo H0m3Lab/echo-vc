@@ -21,15 +21,18 @@ def main() -> int:
     ap.add_argument("--steps", type=int, default=30)
     a = ap.parse_args()
     root = Path(a.seed_vc).resolve()
+    # Hide the graphics card before Seed-VC imports torch: that is how it is made to use the processor.
     if a.device == "cpu":
         import os
         os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    # Pretend to be Seed-VC's own command line: its script reads sys.argv and imports from its own folder.
     sys.path.insert(0, str(root))
     sys.argv = ["inference.py", "--source", a.source, "--target", a.target, "--output", a.output,
                 "--diffusion-steps", str(a.steps), "--length-adjust", "1.0", "--inference-cfg-rate", "0.7",
                 "--f0-condition", "False", "--auto-f0-adjust", "False", "--semi-tone-shift", "0",
                 "--fp16", "True" if a.device == "cuda" else "False"]
     runpy.run_path(str(root / "inference.py"), run_name="__main__")
+    # Seed-VC picks its own file name, so take the newest WAV in the output folder (the worker empties it first).
     outs = sorted(Path(a.output).glob("*.wav"), key=lambda p: p.stat().st_mtime)
     if not outs:
         raise RuntimeError("Seed-VC finished without writing a file")

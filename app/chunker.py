@@ -25,10 +25,15 @@ TAG = re.compile(r"\[\s*(/?)\s*([A-Za-z]+)(?:\s*(\d{1,3}(?:\.\d+)?)\s*(?:s|secs?
 # a dot after these is not a sentence end ("Dr. Smith", "e.g. this")
 ABBREV = {"mr", "mrs", "ms", "dr", "st", "jr", "sr", "prof", "vs", "etc", "e.g", "i.e", "no", "vol", "ch", "fig",
           "mt", "ft", "approx", "dept", "inc", "ltd", "co", "gen", "rev", "sgt", "capt", "lt", "col", "u.s", "a.m", "p.m"}
+# End marks (Latin and Chinese/Japanese), closing quotes or brackets, then a space.
 SENT_END = re.compile(r"([.!?…。！？]+[\"'”’)\]]*)(\s+)")
+# Where a too-long sentence may be cut: after a comma-like mark, or before a dash.
 SOFT = re.compile(r"(?<=[,;:—–，、])\s+|\s+(?=[—–-]\s)")
 
 
+# --- Cutting sentences ---
+# One paragraph -> its sentences, without cutting after abbreviations, initials or list numbers.
+# Proven: tests/test_server.py "no split after Dr./Mr.".
 def sentences(par: str) -> list[str]:
     out, start = [], 0
     for m in SENT_END.finditer(par):
@@ -45,6 +50,8 @@ def sentences(par: str) -> list[str]:
     return [s for s in out if s]
 
 
+# Proven: tests/test_server.py "one huge sentence is split between words", "no spaces at all (some scripts) still
+# split".
 def hard_split(s: str, limit: int) -> list[str]:
     """A too-long sentence: split at soft punctuation, then between words, then (no spaces at all) every limit."""
     parts, cur = [], ""
@@ -82,6 +89,8 @@ def hard_split(s: str, limit: int) -> list[str]:
     return parts
 
 
+# --- Tags ---
+# The mood a tag word stands for (aliases included), or None when it is plain text.
 def mood_of(word: str) -> str | None:
     w = word.lower()
     w = ALIASES.get(w, w)
@@ -118,6 +127,7 @@ def mood_parts(par: str) -> list[tuple[str, str, float]]:
     return [tuple(x) for x in out]
 
 
+# The moods a text needs, so the server can check that the voice has a recording for each.
 def moods_used(chunks: list[dict]) -> list[str]:
     return sorted({c.get("mood", "calm") for c in chunks})
 
@@ -131,6 +141,8 @@ def unknown_tags(text: str) -> list[str]:
     return sorted(bad)
 
 
+# --- The whole job: text -> pieces ---
+# Proven: tests/test_server.py "text kept in order, nothing lost", "chunks never empty and <= 400 chars".
 def chunk(text: str, limit: int = MAX_CHARS) -> list[dict]:
     """[{"text": ..., "pause": "s" | "p", "mood": ..., "gap": extra seconds (only when > 0)}]: "p" = a paragraph ends
     after this piece. Never an empty piece."""

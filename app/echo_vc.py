@@ -50,6 +50,7 @@ except ImportError:   # tests import this file from the repository root
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import chunker
 
+# --- Settings: read from the environment here and nowhere else ---
 VERSION = "0.3.0"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("ECHO_VC_DATA", "/data"))
@@ -97,6 +98,7 @@ ACTIVE = ("ready", "working")
 CONSENT = "This is my own voice, or the speaker has given me permission to clone it."
 TRY_TEXT = "Hello! This is a short sample, so you can hear how this voice sounds before making something longer."
 
+# All state in memory: jobs and voices mirror the JSON files under /data and are only changed under `lock`.
 for d in (JOBS, VOICES, TRASH, TMP):
     d.mkdir(parents=True, exist_ok=True)
 jobs: dict[str, dict] = {}
@@ -119,6 +121,7 @@ def new_id() -> str:
     return uuid.uuid4().hex
 
 
+# Temp name, then rename: a crash leaves the old file or the new one, never half a file.
 def write_json(path: Path, data: dict) -> None:
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, indent=1), encoding="utf-8")
@@ -148,6 +151,7 @@ def own_name(name: str | None) -> str | None:
     return s if any(ch.isalnum() for ch in s) else None   # only symbols: use the usual name instead
 
 
+# Uploads are untrusted. Every ffmpeg/ffprobe call goes through run_ff and names the formats and protocols it may open.
 # ---------- audio (ffprobe / ffmpeg) ----------
 def run_ff(args: list[str], timeout: int = FFMPEG_TIMEOUT) -> subprocess.CompletedProcess:
     """ffmpeg/ffprobe with a minimal environment, no stdin, a time limit; never via a shell."""
@@ -158,6 +162,8 @@ def run_ff(args: list[str], timeout: int = FFMPEG_TIMEOUT) -> subprocess.Complet
         raise ValueError(f"Reading that audio took longer than {timeout // 60} minutes.") from None
 
 
+# Stops a playlist that points at another file on this server (such as login.json).
+# Proven: tests/test_server.py "HLS playlist pointing at login.json refused", "ffconcat list refused".
 def probe(path: Path) -> tuple[str, float]:
     """(format name, seconds) of an uploaded file. Only FORMATS, only local file access, must contain audio."""
     p = run_ff([FFPROBE, "-v", "error", "-format_whitelist", FORMATS, "-protocol_whitelist", "file",
@@ -197,6 +203,7 @@ def loudness(path: Path) -> float:
     return float(m.group(1)) if m else -99.0
 
 
+# Pauses in the first `upto` seconds, as (start, end). A pause still open at the end is closed at `upto`.
 def silences(path: Path, upto: float) -> list[tuple[float, float]]:
     p = run_ff([FFMPEG, "-nostdin", "-v", "info", "-format_whitelist", "wav", "-protocol_whitelist", "file",
                 "-t", f"{upto:.1f}", "-i", str(path), "-af", "silencedetect=noise=-35dB:d=0.25", "-f", "null", "-"], 120)
@@ -244,6 +251,7 @@ def cut(src: Path, dest: Path, start: float, end: float) -> None:
 
 
 # ---------- voices ----------
+# The id is checked again here, so no caller can build a path outside voices/ (untested on its own; routes check first).
 def voice_dir(vid: str) -> Path:
     if not ID.match(vid):
         raise ValueError("bad voice id")
@@ -254,6 +262,7 @@ def save_voice(v: dict) -> None:
     write_json((TRASH if v.get("deleted") else VOICES) / v["id"] / "voice.json", v)
 
 
+# Words in a recording's file name that point to a mood (name_mood).
 MOODS = chunker.MOODS
 MOOD_WORDS = {"calm": "calm", "teaching": "teaching", "teach": "teaching", "excited": "excited", "excitement": "excited",
               "question": "question", "questions": "question", "serious": "serious", "heartfelt": "serious",
@@ -279,6 +288,7 @@ def name_mood(name: str) -> str | None:
     return found.pop() if len(found) == 1 else None
 
 
+# What the browser gets: no file names, no checksums.
 def public_voice(v: dict) -> dict:
     ref = v.get("ref") or {}
     moods = {}
@@ -292,6 +302,9 @@ def public_voice(v: dict) -> dict:
             "consent": v.get("consent"), "moods": moods}
 
 
+# Start-up: read every voice and job from disk and repair what a crash left half done. A damaged record is skipped
+# and logged, never deleted. A job that was running goes back to waiting.
+# Proven: tests/test_server.py "records survive a restart", "after a crash a half-added mood shows an error".
 def load_all() -> None:
     for base, deleted in ((VOICES, False), (TRASH, True)):
         for d in sorted(base.iterdir()):
@@ -360,6 +373,7 @@ def level_old_reference(v: dict, d: Path) -> None:
         print(f"voice {v['id']}: reference not levelled ({e}); kept as it was", flush=True)
 
 
+# The voice, or 404 (unknown or badly shaped id). ready=True also refuses a voice that is unfinished or in the bin.
 def get_voice(vid: str, ready: bool = False) -> dict:
     v = voices.get(vid) if isinstance(vid, str) and ID.match(vid) else None
     if not v:
@@ -399,7 +413,9 @@ def end_transcribe_locked(vid: str, why: str, mood: str | None = None) -> None:
 
 class Editing:
     """Marks a voice as being changed (under the lock, refused if it is in the bin or gone) for the whole upload or
-    reference change, so it can't be deleted or moved meanwhile."""
+    reference change, so it can't be deleted or moved meanwhile. check_jobs also refuses while a job uses the voice.
+    Proven: tests/test_server.py "no delete / bin while a recording is being added", "mood can't change while a job uses
+    the voice"."""
     def __init__(self, v: dict, check_jobs: bool = False):
         self.v, self.check_jobs = v, check_jobs
 
@@ -423,6 +439,7 @@ class Editing:
 
 
 # ---------- jobs ----------
+# Same id check as voice_dir: a job id never becomes a path outside jobs/.
 def job_dir(jid: str) -> Path:
     if not ID.match(jid):
         raise ValueError("bad job id")
@@ -433,6 +450,7 @@ def save_job(job: dict) -> None:
     write_json(job_dir(job["id"]) / "job.json", job)
 
 
+# Leaves out the lease, the reference words and the per-mood checksums: the page does not need them.
 def public_job(job: dict) -> dict:
     return {k: v for k, v in job.items() if k not in ("lease", "ref_text", "voices", "refs")}
 
@@ -459,6 +477,8 @@ def mood_hashes(v: dict, chunks: list) -> dict:
     return out
 
 
+# Write the job's files, then add it to the queue. capped=True refuses it (429) when MAX_ACTIVE jobs wait already.
+# The seed is fixed here, so a resumed job makes the same pieces again.
 def new_job(kind: str, voice: dict, *, jid: str | None = None, title: str, fmt: str = "mp3", chunks: list | None = None,
             text: str | None = None, capped: bool = True, extra: dict | None = None) -> dict:
     jid = jid or new_id()
@@ -486,7 +506,8 @@ def new_job(kind: str, voice: dict, *, jid: str | None = None, title: str, fmt: 
 
 
 def fail_locked(job: dict, msg: str) -> None:
-    """Failed. Inputs stay (a failed Convert can be run again); only the try sample is dropped."""
+    """Failed. Caller holds the lock. Inputs stay (a failed Convert can be run again); only an app job's text is deleted.
+    A failed transcribe job also puts its message on the voice or mood that was waiting for the words."""
     job.update(status="failed", stage="Failed", error=msg[:500], finished=time.time(), lease=None, waiting=False)
     save_job(job)
     if job.get("app"):
@@ -511,6 +532,9 @@ def forget_text(job: dict) -> None:
 
 
 # ---------- housekeeping ----------
+# Once a minute, under the lock: expired leases, app jobs nobody started, old history, voices past their time in the
+# bin.
+# Proven: tests/test_server.py "lost leases without progress: fails after MAX_ATTEMPTS", "bin purge after BIN_DAYS".
 def housekeeping() -> None:
     now = time.time()
     with lock:
@@ -538,6 +562,7 @@ def housekeeping() -> None:
                 print(f"voice {v['id']} removed from the bin after {BIN_DAYS} days", flush=True)
 
 
+# One bad record must not end the thread, so every error is only logged.
 def housekeeping_loop() -> None:
     while True:
         time.sleep(60)
@@ -561,6 +586,8 @@ fails: dict[str, tuple[int, float]] = {}
 fails_lock = threading.Lock()
 
 
+# Only this salted hash is stored, never the password.
+# Proven: tests/test_login.py "password stored only as PBKDF2 hash".
 def hash_pw(pw: str, salt: bytes | None = None, iterations: int = PBKDF2_ITER) -> str:
     salt = salt if salt is not None else secrets.token_bytes(16)
     digest = hashlib.pbkdf2_hmac("sha256", pw.encode("utf-8"), salt, iterations)
@@ -577,6 +604,8 @@ def check_pw(pw: str, stored: str) -> bool:
         return False
 
 
+# None = nobody has set up the login yet. A damaged file raises, so it cannot be used to create a new login.
+# Proven: tests/test_login.py "damaged login file: setup refused".
 def get_login() -> dict | None:
     try:
         return json.loads(LOGIN_FILE.read_text(encoding="utf-8"))
@@ -584,12 +613,16 @@ def get_login() -> dict | None:
         return None
 
 
+# Readable by the app's own user only; refuses an existing file.
+# Proven: tests/test_login.py "login file is 0600" (Linux only).
 def write_private(path: Path, data: dict) -> None:
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as fh:
         json.dump(data, fh)
 
 
+# Returns the session key, or None when a login exists. Two visitors at once: only the first one wins.
+# Proven: tests/test_login.py "create_login a second time -> None".
 def create_login(user: str, pw: str) -> str | None:
     key = secrets.token_hex(32)
     tmp = DATA / f".login-{uuid.uuid4().hex}.tmp"
@@ -603,6 +636,8 @@ def create_login(user: str, pw: str) -> str | None:
         tmp.unlink(missing_ok=True)
 
 
+# A new session key makes every cookie signed with the old one worthless.
+# Proven: tests/test_login.py "old cookie no longer works", "other browser signed out too".
 def end_all_sessions() -> None:
     login = get_login()
     if not login:
@@ -620,12 +655,16 @@ def reset_login() -> None:
     LOGIN_FILE.unlink(missing_ok=True)
 
 
+# Cookie = user | expiry | HMAC. Nothing is stored on the server for it.
 def make_session(user: str, key: str, days: int = SESSION_DAYS) -> str:
     msg = f"{user}|{int(time.time()) + days * 86400}"
     sig = hmac.new(bytes.fromhex(key), msg.encode(), hashlib.sha256).hexdigest()
     return base64.urlsafe_b64encode(f"{msg}|{sig}".encode()).decode()
 
 
+# Stops forged, changed, expired or other-user cookies.
+# Proven: tests/test_login.py "cookie signed with another key -> 401", "expired cookie -> 401", "cookie for another
+# user -> 401".
 def session_ok(value: str | None, login: dict | None) -> bool:
     if not value or not login:
         return False
@@ -637,6 +676,9 @@ def session_ok(value: str | None, login: dict | None) -> bool:
         return False
 
 
+# Slows password guessing: MAX_FAILS tries per address in FAIL_WINDOW seconds. The try is counted before the password
+# is checked, so parallel tries cannot slip past (parallel case untested). A good sign-in clears the count.
+# Proven: tests/test_login.py "11th attempt blocked even with the right password -> 429".
 def take_attempt(addr: str) -> bool:
     with fails_lock:
         if len(fails) > 1000:
@@ -651,6 +693,8 @@ def take_attempt(addr: str) -> bool:
         return True
 
 
+# Comma list of addresses and networks. A typo is left out with a log line, so it never trusts more than meant.
+# Proven: tests/test_login.py "parse refuses junk".
 def parse_networks(raw: str) -> list:
     out = []
     for part in raw.split(","):
@@ -668,6 +712,8 @@ TRUSTED_PROXIES = parse_networks(TRUSTED_PROXIES_RAW)
 warned_proxies: set[str] = set()
 
 
+# True when the connecting address is in ECHO_VC_TRUSTED_PROXIES (IPv4-mapped IPv6 counts as IPv4).
+# Proven: tests/test_login.py "trusted proxy network -> Secure", "peer outside the list -> no Secure".
 def peer_trusted(addr: str) -> bool:
     try:
         ip = ipaddress.ip_address(addr)
@@ -677,6 +723,10 @@ def peer_trusted(addr: str) -> bool:
     return any(ip in n for n in TRUSTED_PROXIES)
 
 
+# Decides whether the session cookie gets the Secure flag. X-Forwarded-Proto counts only from a trusted proxy (any
+# client
+# can send it); the last value is used because the nearest proxy adds it.
+# Proven: tests/test_login.py "untrusted peer + X-Forwarded-Proto: https -> no Secure".
 def scheme(request: Request) -> str:
     if request.url.scheme == "https":
         return "https"
@@ -691,6 +741,7 @@ def scheme(request: Request) -> str:
     return "http"
 
 
+# The only paths that work without a sign-in: the sign-in page, what it needs, and the health check.
 def is_public(path: str) -> bool:
     return path in ("/login", "/setup", "/api/login", "/api/setup", "/api/status", "/style.css",
                     "/logo.svg", "/apple-touch-icon.png") or path.startswith("/fonts/")
@@ -711,6 +762,7 @@ BIG_ROUTES = [(re.compile(r"^/api/voices/[a-f0-9]{32}/clips\Z"), MAX_UPLOAD_MB <
               (re.compile(r"^/api/app/speak\Z"), 2 << 20, "app")]
 
 
+# Largest body allowed for this path and caller; SMALL unless the path is listed above.
 def body_limit(path: str, who: str) -> int:
     for rx, limit, for_who in BIG_ROUTES:
         if for_who == who and rx.match(path):
@@ -718,6 +770,8 @@ def body_limit(path: str, who: str) -> int:
     return SMALL
 
 
+# Stops DNS rebinding: a foreign web page that points its own name at this server gets no answer. IP addresses and
+# localhost always work. Proven: tests/test_server.py "evil host -> 421".
 def host_ok(host_header: str) -> bool:
     host = host_header.strip().lower()
     m = HOST_V6.match(host)
@@ -742,9 +796,14 @@ def host_ok(host_header: str) -> bool:
 
 @app.middleware("http")
 async def guard(request: Request, call_next):
-    """Before any handler, in this order: path shape; worker token (worker API) or host name + X-Echo-VC header on
-    every change (CSRF) + sign-in; then the body size: 64 KB everywhere except the few upload routes, which are
-    only reached once signed in. Chunked bodies are refused (no length to check up front)."""
+    """Before any handler, in this order: path shape; then who is asking: worker token (worker API), app token (app
+    API), or browser: host name + X-Echo-VC header on every change (CSRF) + sign-in; then the body size: 64 KB
+    everywhere except
+    the few upload routes, which are only reached once signed in. Chunked bodies are refused (no length to check).
+    Proven: tests/test_raw.py "GET ... without login -> not 200", "100 MB upload without login -> 401
+    before any
+    body"; tests/test_server.py "POST without X-Echo-VC -> 403", "chunked body refused", "over the upload limit -> 413";
+    tests/test_app_api.py "wrong token -> 401", "API off when no token is set -> 404"."""
     path = request.scope["path"]
     request.state.signed_in = False
     if "\\" in path or any(seg in (".", "..") for seg in path.split("/")) or "//" in path:
@@ -792,6 +851,8 @@ async def guard(request: Request, call_next):
     return resp if worker else headers(resp)
 
 
+# Browser protections: no framing, no guessing of file types, no content from other sites. Inline scripts are allowed
+# because the pages carry their script inside the HTML.
 def headers(resp):
     resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["X-Content-Type-Options"] = "nosniff"
@@ -805,7 +866,7 @@ def headers(resp):
 
 async def receive_file(request: Request, dest: Path) -> int:
     """Stream the request body to dest, counting bytes: stops (and removes the file) past the route's limit or when
-    /data would get too full. The body is never held in memory."""
+    /data would get too full. The body is never held in memory. (Byte count and free-space check: untested.)"""
     limit = getattr(request.state, "body_limit", SMALL)
     try:
         length = int(request.headers.get("content-length") or 0)
@@ -832,7 +893,8 @@ async def receive_file(request: Request, dest: Path) -> int:
 
 
 def upload_name(request: Request) -> str:
-    """The browser sends the original file name (URL-encoded) for display only; it never names a file here."""
+    """The browser sends the original file name (URL-encoded) for display only; it never names a file here.
+    Proven: tests/test_server.py "files named by the server only"."""
     raw = request.headers.get("x-file-name") or ""
     try:
         raw = unquote(raw, errors="strict")
@@ -842,6 +904,7 @@ def upload_name(request: Request) -> str:
     return re.sub(r"\.[A-Za-z0-9]{1,5}$", "", name) or "recording"
 
 
+# FLAC is not offered here: only app jobs use it.
 def check_format(fmt: str) -> str:
     fmt = (fmt or "mp3").lower()
     if fmt not in FORMAT_OUT:
@@ -849,6 +912,8 @@ def check_format(fmt: str) -> str:
     return fmt
 
 
+# Doubles as the container health check, so it is public; without a sign-in it tells only the version.
+# Proven: tests/test_server.py "status public: version only".
 @app.get("/api/status")
 def status(request: Request):
     if not request.state.signed_in:
@@ -866,11 +931,14 @@ class Credentials(BaseModel):
     password2: str = ""
 
 
+# HttpOnly: page scripts cannot read it. SameSite=strict: other sites cannot make the browser send it.
+# Proven: tests/test_login.py "cookie HttpOnly + SameSite=strict".
 def session_cookie(response: JSONResponse, request: Request, value: str, max_age: int) -> None:
     response.set_cookie(COOKIE, value, max_age=max_age, path="/", httponly=True, samesite="strict",
                         secure=scheme(request) == "https")
 
 
+# One page for both forms; the address decides which one it shows.
 @app.get("/login")
 @app.get("/setup")
 def login_page(request: Request):
@@ -880,6 +948,8 @@ def login_page(request: Request):
     return FileResponse(APP_DIR / "static" / "login.html")
 
 
+# Creates the one admin login. The first visitor gets it; after that the route answers 409.
+# Proven: tests/test_login.py "second setup refused (first wins) -> 409".
 @app.post("/api/setup")
 def setup(body: Credentials, request: Request):
     if get_login() is not None:
@@ -900,6 +970,8 @@ def setup(body: Credentials, request: Request):
     return r
 
 
+# Both compares always run (& instead of and), so the answer time does not tell whether the user name was right
+# (untested).
 @app.post("/api/login")
 def login(body: Credentials, request: Request):
     current = get_login()
@@ -918,6 +990,7 @@ def login(body: Credentials, request: Request):
     raise HTTPException(401, "Wrong user name or password.")
 
 
+# Signs out every browser, not only this one.
 @app.post("/api/logout")
 def logout(request: Request):
     end_all_sessions()
@@ -955,6 +1028,7 @@ def list_voices():
         return [public_voice(v) for v in sorted(voices.values(), key=lambda v: v["created"])]
 
 
+# The consent text and time are stored with the voice. Proven: tests/test_server.py "voice needs consent".
 @app.post("/api/voices")
 def add_voice(body: NewVoice):
     if not body.consent:
@@ -1012,6 +1086,8 @@ async def add_clip(vid: str, request: Request):
         return await _add_clip(v, request)
 
 
+# Receive, check and convert the file, then decide what it becomes: the first calm reference, a mood (from the file
+# name), or just another recording. A file that fails its checks is removed again.
 async def _add_clip(v: dict, request: Request):
     vid = v["id"]
     name = upload_name(request)
@@ -1073,6 +1149,9 @@ async def _add_clip(v: dict, request: Request):
     return {**public_voice(v), "added_as": auto or ("calm" if first else None)}
 
 
+# Removes one recording for good. Refused when the finished reference or a mood comes from it. A first reference that is
+# still being cut is not noticed here.
+# Proven: tests/test_server.py "recording of a mood can't be removed".
 @app.delete("/api/voices/{vid}/clips/{cid}")
 def delete_clip(vid: str, cid: str):
     v = get_voice(vid)
@@ -1120,6 +1199,7 @@ def set_reference(vid: str, body: RefPick):
     return public_voice(v)
 
 
+# Rename, or correct the words of the calm reference.
 @app.patch("/api/voices/{vid}")
 def edit_voice(vid: str, body: VoiceEdit):
     v = get_voice(vid)
@@ -1176,6 +1256,7 @@ def set_mood(vid: str, mood: str, body: MoodPick):
     return public_voice(v)
 
 
+# Correct the written-down words of one mood; this also clears an earlier error.
 @app.patch("/api/voices/{vid}/moods/{mood}")
 def mood_words(vid: str, mood: str, body: MoodWords):
     check_mood(mood)
@@ -1242,6 +1323,7 @@ def delete_voice(vid: str, now: bool = False):
     return public_voice(v)
 
 
+# Back out of the bin. The files were only moved, so nothing is lost. Proven: tests/test_server.py "restore".
 @app.post("/api/voices/{vid}/restore")
 def restore_voice(vid: str):
     v = get_voice(vid)
@@ -1267,12 +1349,14 @@ class TryJob(BaseModel):
     text: str = ""
 
 
+# Every job, newest first (app jobs too, so the owner sees what another app asked for).
 @app.get("/api/jobs")
 def list_jobs():
     with lock:
         return [public_job(j) for j in sorted(jobs.values(), key=lambda j: j["created"], reverse=True)]
 
 
+# Text to read. It is split here, so a missing mood is refused now and not hours later on the GPU PC.
 @app.post("/api/jobs/speak")
 def add_speak(body: SpeakJob):
     v = get_voice(body.voice, ready=True)
@@ -1289,6 +1373,7 @@ def add_speak(body: SpeakJob):
                               extra={"named": bool(named), "voices": mood_hashes(v, chunks)}))
 
 
+# A sample sentence: a normal job whose audio comes back to the browser.
 @app.post("/api/jobs/try")
 def add_try(body: TryJob):
     v = get_voice(body.voice, ready=True)
@@ -1348,6 +1433,8 @@ def get_job(jid: str) -> dict:
     return jobs[jid]
 
 
+# Speak: a new job from the kept text. Convert: the same job again, possible only while its recording is still here.
+# Proven: tests/test_server.py "Run again makes a new speak job with the same text", "Run again on failed convert".
 @app.post("/api/jobs/{jid}/rerun")
 def rerun(jid: str):
     job = get_job(jid)
@@ -1389,6 +1476,7 @@ def delete_job(jid: str):
     return {"ok": True}
 
 
+# Proven: tests/test_server.py "sample playable when signed in only".
 @app.get("/api/jobs/{jid}/preview")
 def preview(jid: str):
     job = get_job(jid)
@@ -1399,6 +1487,8 @@ def preview(jid: str):
 
 
 # ---------- worker API (GPU PC) ----------
+# Compared in constant time. No token configured = the worker API refuses everybody.
+# Proven: tests/test_server.py "worker API: bad token -> 401".
 def worker_auth(token: str | None) -> None:
     if not WORKER_TOKEN or not token or not secrets.compare_digest(token.encode("utf-8", "replace"), WORKER_TOKEN.encode()):
         raise HTTPException(401, "Bad worker token.")
@@ -1406,7 +1496,8 @@ def worker_auth(token: str | None) -> None:
 
 def claimed(jid: str, attempt: int, finishing: bool = False) -> dict:
     """The job, if this worker still holds this attempt (a late answer from an older claim gets 409). A result is also
-    taken when the job went back to ready with the same attempt (nobody else claimed it)."""
+    taken when the job went back to ready with the same attempt (nobody else claimed it).
+    Proven: tests/test_server.py "stale attempt -> 409"."""
     job = get_job(jid)
     ok = ("working", "ready") if finishing else ("working",)
     if job["status"] not in ok or attempt != job.get("attempt"):
@@ -1420,6 +1511,8 @@ def keep_voices() -> list[str]:
                    for r in [v.get("ref")] + list((v.get("moods") or {}).values()) if r and r.get("sha256")})
 
 
+# Hands out one job and starts its lease. Also tells the worker which cached voices it may keep.
+# Each claim raises the attempt number, which fences off answers from an older claim.
 @app.post("/api/worker/next")
 def worker_next(x_worker_token: str | None = Header(None), x_worker_device: str | None = Header(None),
                 x_worker_caps: str | None = Header(None)):
@@ -1459,6 +1552,8 @@ def worker_next(x_worker_token: str | None = Header(None), x_worker_device: str 
     return {"job": None, "keep_voices": keep}
 
 
+# Renews the lease. The error 409 tells the worker to stop (job cancelled or given away).
+# Proven: tests/test_server.py "the worker's next call on it gets 409 (it stops)".
 @app.post("/api/worker/jobs/{jid}/progress")
 def worker_progress(jid: str, attempt: int = Form(...), stage: str = Form(""), device: str = Form(""),
                     done: int = Form(-1), model: str = Form(""), waiting: int = Form(0),
@@ -1501,7 +1596,9 @@ def worker_input(jid: str, attempt: int, x_worker_token: str | None = Header(Non
 @app.get("/api/worker/jobs/{jid}/voice")
 def worker_voice(jid: str, attempt: int, mood: str = "calm", x_worker_token: str | None = Header(None)):
     """One reference of THIS job's voice (a mood the job uses), only while the job is claimed and only if it still
-    matches the hash the job was made with (the worker checks the hash again)."""
+    matches the hash the job was made with (the worker checks the hash again).
+    Proven: tests/test_server.py "voice fetch with wrong attempt -> 409", "a mood the job doesn't use / not a mood ->
+    404"."""
     worker_auth(x_worker_token)
     job = claimed(jid, attempt)
     want = job_voices(job)
@@ -1515,6 +1612,8 @@ def worker_voice(jid: str, attempt: int, mood: str = "calm", x_worker_token: str
     return FileResponse(f, media_type="audio/wav")
 
 
+# The sample goes to the browser, so only something that starts like an MP3 is kept.
+# Proven: tests/test_server.py "non-MP3 sample refused".
 @app.post("/api/worker/jobs/{jid}/preview")
 async def worker_preview(jid: str, request: Request, attempt: int, x_worker_token: str | None = Header(None)):
     worker_auth(x_worker_token)
@@ -1574,6 +1673,7 @@ def worker_result(jid: str, attempt: int = Form(...), saved: str = Form(""), tex
     return {"ok": True}
 
 
+# The worker gave up; its message is cut to one plain line before it is shown.
 @app.post("/api/worker/jobs/{jid}/fail")
 def worker_fail(jid: str, error: str = Form(...), attempt: int = Form(...), x_worker_token: str | None = Header(None)):
     worker_auth(x_worker_token)
@@ -1603,11 +1703,13 @@ class AppSpeak(BaseModel):
     segments: list[AppSegment]
 
 
+# Second lock on every app route: the guard sets this mark only after the app token matched.
 def app_only(request: Request) -> None:
     if not getattr(request.state, "app", False):
         raise HTTPException(404, "Not Found")
 
 
+# Stops an app from seeing the owner's jobs. Proven: tests/test_app_api.py "owner's job: 404 on every app route".
 def app_job(jid: str) -> dict:
     job = get_job(jid)
     if not job.get("app"):
@@ -1620,6 +1722,8 @@ def app_public(job: dict) -> dict:
     return {k: job.get(k) for k in keys}
 
 
+# Ready voices the app may use, with the moods that have their words written down.
+# Proven: tests/test_app_api.py "ECHO_VC_APP_VOICES limits the voices".
 @app.get("/api/app/voices")
 def app_voices(request: Request):
     app_only(request)
@@ -1706,6 +1810,8 @@ def app_delete(jid: str, request: Request):
     return {"ok": True}
 
 
+# Only from the worker that holds the job, only for app jobs, and only a FLAC file.
+# Proven: tests/test_app_api.py "app-audio needs the right attempt", "app-audio refuses a non-FLAC".
 @app.post("/api/worker/jobs/{jid}/app-audio")
 async def worker_app_audio(jid: str, request: Request, attempt: int, x_worker_token: str | None = Header(None)):
     worker_auth(x_worker_token)
@@ -1723,6 +1829,8 @@ async def worker_app_audio(jid: str, request: Request, attempt: int, x_worker_to
     return {"ok": True}
 
 
+# Words and segments come from our own chunks file; from the worker only the times are taken.
+# Proven: tests/test_app_api.py "timings must match the pieces".
 @app.post("/api/worker/jobs/{jid}/app-timings")
 async def worker_app_timings(jid: str, request: Request, attempt: int, x_worker_token: str | None = Header(None)):
     worker_auth(x_worker_token)
@@ -1754,6 +1862,9 @@ if __name__ == "__main__":
         sys.exit(0)
     sys.exit("Usage: python echo_vc.py reset-login   (the server runs with: uvicorn echo_vc:app)")
 
+# --- Server start ---
+# Below the command line on purpose: reset-login must not load jobs or put running ones back to waiting.
+# The static mount comes last, because "/" would catch every route added after it.
 load_all()
 threading.Thread(target=housekeeping_loop, daemon=True, name="housekeeping").start()
 app.mount("/", StaticFiles(directory=APP_DIR / "static", html=True), name="static")

@@ -4,14 +4,15 @@ Runs at boot on the GPU PC (C:\Echo-VC). The voice work runs in child processes,
 memory is freed after each job:
   tts_engine.py  (venv-tts)  Qwen3-TTS: reads the text pieces in the cloned voice, keeps each finished piece
   stt_engine.py  (venv-tts)  Whisper: writes down what is said in a voice's reference part
-  Seed-VC inference.py (venv-vc)  changes a recording into the voice
+  vc_engine.py   (venv-vc)   runs Seed-VC's inference.py: changes a recording into the voice
 Children are put in a Windows job object that kills them when this worker ends, so a crash or restart never
 leaves one holding the graphics card.
 
 Settings (environment, from C:\Echo-VC\worker.env via serve-worker.cmd):
   ECHO_VC_URL, ECHO_VC_WORKER_TOKEN, ECHO_VC_SAVE_DIR (e.g. C:\MyDrive\Echo-VC), ECHO_VC_GPU_WAIT_SECONDS,
   ECHO_VC_KEEP_FAILED_DAYS
-Only outgoing connections; nothing listens on this PC.
+Only outgoing connections; nothing listens on this PC. Jobs, texts, names and audio from the server are checked before
+use: a server that was taken over must not be able to run or overwrite anything here.
 """
 from __future__ import annotations
 
@@ -29,6 +30,7 @@ from pathlib import Path
 
 import requests
 
+# --- Settings and folders (everything lives under C:\Echo-VC) ---
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("ECHO_VC_ROOT", HERE.parent))
 WORK, MODELS, VOICE_CACHE = ROOT / "work", ROOT / "models", ROOT / "voices"
@@ -66,6 +68,8 @@ class Lost(Exception):
     """The server gave this job to someone else (or it was removed): stop quietly."""
 
 
+# Every call to the server goes through here. Redirects are refused, so the token is never sent to another address
+# (untested).
 def api(method: str, path: str, **kw) -> requests.Response:
     kw.setdefault("timeout", 60)
     hdrs = kw.pop("headers", None) or H     # callers that send a body add Content-Type/Length to H
@@ -76,12 +80,14 @@ def api(method: str, path: str, **kw) -> requests.Response:
     return r
 
 
+# --- What the engines get to see ---
 CHILD_ENV_KEYS = ("PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE",
                   "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "ALLUSERSPROFILE", "PROGRAMFILES",
                   "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES", "COMMONPROGRAMW6432", "NUMBER_OF_PROCESSORS",
                   "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "OS", "USERNAME", "COMPUTERNAME", "TZ")
 
 
+# The engines run other people's code. Proven: tests/test_worker.py "token not in child env".
 def child_env() -> dict:
     """Allow-list only (never the worker token). Model downloads are off: everything was fetched by setup."""
     env = {k: v for k, v in os.environ.items() if k.upper() in CHILD_ENV_KEYS}
@@ -135,6 +141,8 @@ def job_object():
     return _job_handle
 
 
+# Start an engine at low priority and tie it to the job object, or do not start it at all (untested: needs Windows
+# processes and an engine).
 def start_child(args: list[str], out, err, cwd: Path) -> subprocess.Popen:
     flags = getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)   # the PC stays responsive for its user
     p = subprocess.Popen(args, stdout=out, stderr=err, env=child_env(), cwd=str(cwd), creationflags=flags)
@@ -151,6 +159,7 @@ def start_child(args: list[str], out, err, cwd: Path) -> subprocess.Popen:
     return p
 
 
+# Ends the engine and everything it started. Does nothing if it already ended.
 def kill_tree(p: subprocess.Popen) -> None:
     if p.poll() is not None:
         return
@@ -164,6 +173,7 @@ def kill_tree(p: subprocess.Popen) -> None:
         pass
 
 
+# Free graphics memory in MB; 0 when nvidia-smi fails, which reads as "busy" and makes jobs wait.
 def gpu_free_mb() -> int:
     try:
         out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
@@ -174,6 +184,8 @@ def gpu_free_mb() -> int:
 
 
 # ---------- server calls ----------
+# Reports a stage and renews the lease. A network error is only logged (the lease has time to spare); "not yours
+# any more" raises Lost.
 def progress(job: dict, stage: str, *, device: str = "", done: int | None = None, model: str = "", waiting: bool = False) -> None:
     try:
         r = api("POST", f"/api/worker/jobs/{job['id']}/progress", timeout=30,
@@ -186,6 +198,7 @@ def progress(job: dict, stage: str, *, device: str = "", done: int | None = None
         log(f"progress {job['id']}: {e}")
 
 
+# Streamed to a .part file with a size cap, renamed only when complete (cap untested).
 def download(path: str, job: dict, dest: Path, limit: int = MAX_INPUT_BYTES, params: dict | None = None) -> None:
     tmp = dest.with_name(dest.name + ".part")
     with api("GET", path, params={"attempt": job["attempt"], **(params or {})}, stream=True, timeout=120) as r:
@@ -202,10 +215,13 @@ def download(path: str, job: dict, dest: Path, limit: int = MAX_INPUT_BYTES, par
     tmp.replace(dest)
 
 
+# --- Nothing from the server is trusted blindly: audio, voices, extra silence ---
 REF_MAX_SECONDS = 60            # a voice reference is 6-15 s
 INPUT_MAX_SECONDS = 3 * 3600    # a recording to convert
 
 
+# Proven: tests/test_worker.py "server audio: playlist, renamed FLAC, broken RIFF, stereo, 8-bit, odd rate, too long
+# all refused".
 def checked_wav(path: Path, max_seconds: float) -> float:
     """Audio from the server must be the plain WAV the server makes (PCM 16-bit, mono, 8-48 kHz) and not too long,
     before any engine opens it: anything else (a playlist, another format renamed .wav, a huge length) never reaches
@@ -235,12 +251,15 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
+# Proven: tests/test_worker.py "gap from the server: 0-10 s, junk ignored".
 def gap_of(chunk: dict) -> float:
     """Extra silence after a piece ([pause 2s] / [breath] in the text), 0-10 seconds; anything else counts as none."""
     g = chunk.get("gap", 0)
     return float(min(10.0, max(0.0, g))) if isinstance(g, (int, float)) and not isinstance(g, bool) and g == g else 0.0
 
 
+# The mood names and hashes become file names, so their shape is checked here.
+# Proven: tests/test_worker.py "bad ref refused" (three cases).
 def job_refs(job: dict) -> dict:
     """mood -> {"hash", "text"} the job needs (a server before 0.2.0 sends only the main reference)."""
     refs = job.get("refs") or {"calm": {"hash": job.get("voice_hash"), "text": job.get("ref_text")}}
@@ -252,6 +271,7 @@ def job_refs(job: dict) -> dict:
     return refs
 
 
+# Proven: tests/test_worker.py "voice_file refuses a non-WAV reference even when its hash matches".
 def voice_file(job: dict, mood: str = "calm", want: str | None = None) -> Path:
     """One reference audio from the cache (named by its sha256), else fetched for this job. The hash only proves the
     file arrived/cached intact (the server sends both); checked_wav() is what guards against a bad file."""
@@ -275,6 +295,8 @@ def voice_file(job: dict, mood: str = "calm", want: str | None = None) -> Path:
     return f
 
 
+# This is how a voice deleted on the server also leaves this PC.
+# Proven: tests/test_worker.py "prune keeps listed voice, removes others", "bad keep list changes nothing".
 def prune_voices(keep: list) -> None:
     """Remove cached voices the server no longer lists (deleted, in the bin, or replaced)."""
     if not VOICE_CACHE.is_dir() or not isinstance(keep, list):
@@ -291,6 +313,7 @@ def prune_voices(keep: list) -> None:
 
 
 # ---------- file names + saving (never overwrite, never half-written) ----------
+# Proven: tests/test_worker.py "safe_name ..." (hostile names).
 def safe_name(text: str, limit: int = 90) -> str:
     """A valid Windows file name part: letters, digits, spaces and -_.,()' only; no reserved device name; no trailing
     dots/spaces; at most `limit` characters (room for a date, ' (n)' and the hidden partial name)."""
@@ -311,6 +334,7 @@ def file_name(job: dict, ext: str) -> str:
     return f"{safe_name(job.get('voice_name'), 40)} - {safe_name(job.get('title'), 60)} {when}.{ext}"
 
 
+# Hidden, so the sync app's folder does not show a file that is still being written. Failing to hide is harmless.
 def hide(path: Path) -> None:
     if os.name == "nt":
         try:
@@ -320,6 +344,8 @@ def hide(path: Path) -> None:
             pass
 
 
+# Proven: tests/test_worker.py "second save gets (2)", "no partial files left", "a name with path parts can't leave the
+# save folder".
 def place(name: str, src: Path) -> Path:
     """Copy src into the save folder under `name`: hidden temp name first, then the real name; (2), (3)... instead of
     overwriting; the final path must sit directly in the save folder."""
@@ -394,6 +420,7 @@ def pick_tts(job: dict) -> tuple[str, str]:
         time.sleep(15)
 
 
+# Waits up to GPU_WAIT_SECONDS for free memory, then settles for the processor.
 def wait_gpu(job: dict, need: int) -> str:
     deadline = time.time() + GPU_WAIT_SECONDS
     while gpu_free_mb() < need:
@@ -445,6 +472,8 @@ def watch(job: dict, p: subprocess.Popen, out_file: Path, total: int | None, dev
     return res
 
 
+# Proven: tests/test_worker.py "4 hangs with progress between them: job still finishes", "hangs without progress fail
+# after CHILD_TRIES".
 def run_tts(job: dict, d: Path, refs: dict) -> tuple[Path, str, str]:
     """Read every piece in the cloned voice and join them. Finished pieces are kept in d\\pieces (named by model,
     seed, voice and text), so a restart, a lost lease or Run again carries on instead of starting over."""
@@ -475,6 +504,7 @@ def run_tts(job: dict, d: Path, refs: dict) -> tuple[Path, str, str]:
                     raise
                 log(f"{job['id']}: {e}; starting the engine again (finished pieces are kept)")
                 continue
+        # Out of memory counts as a try too, but gets two more: another program is often only briefly in the way.
         if res.get("oom"):
             tries += 1
             if tries >= CHILD_TRIES + 2:
@@ -488,6 +518,7 @@ def run_tts(job: dict, d: Path, refs: dict) -> tuple[Path, str, str]:
         return d / "joined.wav", model, "gpu" if device == "cuda" else "cpu"
 
 
+# Returns the words spoken in the reference; empty when nothing was understood (the server then fails the job).
 def run_stt(job: dict, d: Path) -> str:
     device = wait_gpu(job, STT_MIN_FREE_MB)
     out_file, err_file = d / "stt.out", d / "stt.log"
@@ -514,6 +545,7 @@ def run_vc(job: dict, d: Path, ref: Path) -> Path:
     progress(job, "Changing the recording into the voice", device="gpu" if device == "cuda" else "cpu", model="seed-vc")
     with out_file.open("w", encoding="utf-8") as out, err_file.open("w", encoding="utf-8", errors="replace") as err:
         p = start_child(args, out, err, SEED_VC)
+        # Seed-VC reports no progress, so the only guard against a hang is a limit that grows with the recording.
         limit = 1800 + seconds * (2 if device == "cuda" else 20)
         t0 = time.time()
         last_beat = 0.0
@@ -543,6 +575,8 @@ def run_vc(job: dict, d: Path, ref: Path) -> Path:
 
 
 # ---------- one job ----------
+# Tells the server the job is done, three tries. It never raises: the file is already saved, and saved.json stops a
+# second copy when the job is handed out again.
 def report(job: dict, **data) -> None:
     for n in range(3):
         try:
@@ -576,6 +610,8 @@ def mark_saved(d: Path, saved: Path, extra: dict) -> None:
         log(f"could not write the saved marker: {e}")
 
 
+# Proven: tests/test_worker.py "saved marker found, only known fields", "saved marker can't point outside the save
+# folder".
 def already_saved(d: Path) -> tuple[Path, dict] | None:
     try:
         m = json.loads((d / "saved.json").read_text(encoding="utf-8"))
@@ -587,10 +623,14 @@ def already_saved(d: Path) -> tuple[Path, dict] | None:
     return None
 
 
+# Written into the comment tag of every file, so the audio always says it is AI-generated.
 def label(model: str) -> str:
     return f"AI-generated voice (Echo-VC, {model})"
 
 
+# One job from start to finish: check it, fetch its input, run the engine, encode, save or send, report.
+# Lost = stop quietly. Any other error = tell the server. After the file is saved an error is never reported as a
+# failure.
 def run_job(job: dict) -> None:
     jid = str(job.get("id"))
     if not ID.match(jid) or job.get("kind") not in ("speak", "try", "convert", "transcribe") \
@@ -690,6 +730,7 @@ def run_job(job: dict) -> None:
             pass
 
 
+# Proven: tests/test_worker.py "clean_work: old failed folder removed, fresh kept, stale partial removed".
 def clean_work() -> None:
     """Work folders of failed jobs after KEEP_FAILED_DAYS, finished pieces not used for 14 days, and hidden partial
     files in the save folder older than an hour. Only names this app makes."""
@@ -726,6 +767,8 @@ def clean_work() -> None:
                 pass
 
 
+# Ask for work every 5 seconds, one job at a time. Server unreachable: wait longer each time, at most 2 minutes.
+# Plain http is refused because the token and the voices travel with every call (untested).
 def main() -> None:
     if not URL.startswith("https://") or not TOKEN:
         sys.exit("ECHO_VC_URL must be an https:// address and ECHO_VC_WORKER_TOKEN must be set (worker.env).")

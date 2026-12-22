@@ -65,7 +65,7 @@ if (Test-Path $envFile) {
   Set-Acl -LiteralPath $envFile -AclObject $e
 }
 
-# 4. The worker account may write only where the worker writes: never to venv\ or worker\, which it runs.
+# 4. The worker account may write only where the worker writes: never to venv-*\ or worker\, which it runs.
 if ($Account) {
   New-Item -ItemType Directory -Force "$Root\work", "$Root\models", "$Root\voices" | Out-Null
   if (-not (Test-Path "$Root\worker.log")) { New-Item -ItemType File "$Root\worker.log" | Out-Null }

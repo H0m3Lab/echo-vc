@@ -1,4 +1,5 @@
 <!DOCTYPE html>
+<!-- History page: what was made, with Run again and Remove. Needs a sign-in. The audio itself is in the save folder, not here. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -26,6 +27,7 @@
   <footer id="foot"></footer>
 </main>
 <script>
+// --- Helpers ---
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const mins = s => s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.floor(s/60)} min ${Math.round(s%60)} s` : `${Math.floor(s/3600)} h ${Math.round(s%3600/60)} min`;
@@ -43,6 +45,7 @@ async function api(path, opts = {}) {
 }
 $("#signout").onclick = async () => { await fetch("api/logout", {method:"POST", headers:{"X-Echo-VC":"1"}}).catch(() => {}); location.href = "login"; };
 
+// --- Drawing the table ---
 function result(j) {
   if (j.status === "failed") return `<span class="stage failed">Failed: ${esc(j.error)}</span>`;
   if (j.status !== "done") return `<span class="meta">${esc(j.stage)}</span>`;
@@ -72,6 +75,7 @@ async function load() {
   } catch (e) { $("#msg").textContent = "Cannot reach Echo-VC: " + e.message; }
 }
 
+// --- Run again and Remove (Remove never touches the saved file) ---
 $("#rows").onclick = async e => {
   const d = e.target.dataset || {};
   try {

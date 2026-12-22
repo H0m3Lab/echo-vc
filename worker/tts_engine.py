@@ -24,6 +24,8 @@ PAUSE = {"s": 0.15, "p": 0.6}   # seconds of silence after a piece: sentence gro
 PIECE_LEVEL = 0.1                # speech RMS every piece is set to when joining (about -20 dBFS)
 
 
+# --- Small rules, tested without a GPU ---
+# Proven: tests/test_worker.py "pieces levelled toward the same loudness", "gain never clips and stays within 12 dB".
 def level_gain(w, rate: int) -> float:
     """One gain for a piece: its speech (20 ms frames above -40 dBFS) to PIECE_LEVEL, at most 12 dB up or down, and
     never so much that a peak clips."""
@@ -42,6 +44,8 @@ def level_gain(w, rate: int) -> float:
     return min(g, 0.97 / peak)
 
 
+# The name of a finished piece. A change in any part gives another name, so an old piece is never used by mistake.
+# Proven: tests/test_worker.py "other model / seed / voice / text -> other key".
 def piece_key(model: str, seed: int, voice: str, text: str) -> str:
     return hashlib.sha256(json.dumps([model, seed, voice, text], ensure_ascii=False).encode("utf-8")).hexdigest()
 
@@ -53,6 +57,7 @@ def max_tokens(chars: int) -> int:
     return max(96, min(2048, int(12 * (chars / 5 + 4))))
 
 
+# Proven: tests/test_worker.py "cut-off piece flagged", "looping piece flagged", "silent piece flagged".
 def plausible(seconds: float, chars: int, rms: float) -> float:
     """0 = good; bigger = worse (how far the speaking rate is outside 7-25 characters a second, or silent)."""
     if rms < 0.003 or seconds <= 0.2:
@@ -61,6 +66,8 @@ def plausible(seconds: float, chars: int, rms: float) -> float:
     return 0.0 if 7 <= rate <= 25 else (7 / rate if rate < 7 else rate / 25)
 
 
+# --- One run: make the missing pieces, then join all of them ---
+# The spec comes from worker.py, which has already checked it.
 def main() -> int:
     spec = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8-sig"))
     import numpy as np
@@ -74,9 +81,11 @@ def main() -> int:
     refs = spec.get("refs") or {"calm": {"wav": spec["ref_wav"], "text": spec["ref_text"], "hash": spec["voice_hash"]}}
     moods = [c.get("mood", "calm") for c in spec["chunks"]]
     keys = [piece_key(spec["model"], int(spec["seed"]), refs[m]["hash"], c["text"]) for m, c in zip(moods, spec["chunks"])]
+    # Resume: only pieces that are not on disk yet are made.
     todo = [i for i, k in enumerate(keys) if not (pieces / f"{k}.wav").exists()]
     done = len(keys) - len(todo)
     main_hash = (refs.get("calm") or next(iter(refs.values())))["hash"]
+    # Pieces that never passed the quality check. Kept on disk so a resumed run still reports them to the owner.
     uncertain_file = pieces / f".uncertain-{main_hash[:16]}-{spec['seed']}.json"   # entries are piece keys
     try:
         uncertain = set(json.loads(uncertain_file.read_text(encoding="utf-8")))
@@ -98,6 +107,7 @@ def main() -> int:
                     r = refs[moods[i]]
                     prompts[moods[i]] = model.create_voice_clone_prompt(ref_audio=r["wav"], ref_text=r["text"])
                 prompt = prompts[moods[i]]
+                # Up to three tries, each with another seed; the best one is kept.
                 best = None
                 for t in range(3):
                     torch.manual_seed(int(spec["seed"]) + 7919 * t)
@@ -117,6 +127,7 @@ def main() -> int:
                 if score > 0:
                     uncertain.add(keys[i])
                     uncertain_file.write_text(json.dumps(sorted(uncertain)), encoding="utf-8")
+                # Temp name, then rename: a crash never leaves half a piece that a later run would trust.
                 tmp = pieces / f".{keys[i]}.{os.getpid()}.tmp.wav"
                 sf.write(str(tmp), w, rate, subtype="PCM_16")
                 os.replace(tmp, pieces / f"{keys[i]}.wav")
@@ -126,6 +137,7 @@ def main() -> int:
         except torch.cuda.OutOfMemoryError:
             print("oom", flush=True)
             return 3
+        # Some graphics-memory errors arrive as a plain RuntimeError; exit 3 tells the worker to wait and try again.
         except RuntimeError as e:
             if "out of memory" in str(e).lower() or "cublas_status_alloc_failed" in str(e).lower():
                 print("oom", flush=True)

@@ -1,4 +1,6 @@
 <!DOCTYPE html>
+<!-- Voices page: make a voice, add recordings, set moods, correct the written-down words, bin and restore. Needs a sign-in. -->
+<!-- Voice and file names come from people: they go through esc() before they become HTML. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -33,6 +35,7 @@
   <footer id="foot"></footer>
 </main>
 <script>
+// --- Helpers ---
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const len = s => s >= 60 ? `${Math.floor(s/60)} min ${Math.round(s%60)} s` : `${Math.round(s)} s`;
@@ -62,6 +65,7 @@ function upload(url, file, bar) {
   });
 }
 
+// --- Drawing one voice: its moods, then the whole card ---
 const MOODS = [["teaching", "Teaching"], ["excited", "Excited"], ["question", "Question"], ["serious", "Serious"],
                ["story", "Story"], ["preaching", "Preaching"]];
 const MSTATE = {ready: "Ready", preparing: "Getting ready…", failed: "Needs attention"};
@@ -128,6 +132,7 @@ function voiceCard(v) {
   </div>`;
 }
 
+// --- Load the list; redraw only when something changed and the owner is not typing ---
 let lastKey = "";
 async function load(force) {
   const list = await api("api/voices");
@@ -149,6 +154,7 @@ async function load(force) {
   return list;
 }
 
+// --- New voice ---
 $("#nf").onsubmit = async e => {
   e.preventDefault(); $("#nmsg").textContent = "";
   const name = $("#vname").value.trim();
@@ -161,6 +167,7 @@ $("#nf").onsubmit = async e => {
   } catch (err) { $("#nmsg").textContent = err.message; }
 };
 
+// --- Add recordings ---
 document.addEventListener("change", async e => {
   const id = e.target.dataset?.up; if (!id || !e.target.files.length) return;
   const card = $(`#v-${id}`), bar = card.querySelector(".bar"), files = [...e.target.files];
@@ -176,6 +183,7 @@ document.addEventListener("change", async e => {
   bar.hidden = true; load(true);
 });
 
+// --- Every button on a card (data-... says which); deleting for good always asks first ---
 document.addEventListener("click", async e => {
   const d = e.target.dataset || {};
   try {

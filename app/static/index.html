@@ -1,4 +1,6 @@
 <!DOCTYPE html>
+<!-- Create page: type a text or upload a recording, pick a voice, follow the running jobs. Needs a sign-in. -->
+<!-- Talks only to this app's own API (api/voices, api/jobs/*, api/status). Names and errors from the server go through esc() before they become HTML. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -66,6 +68,7 @@
   <footer id="foot"></footer>
 </main>
 <script>
+// --- Helpers and constants ---
 const $ = s => document.querySelector(s);
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const BS = String.fromCharCode(92);
@@ -110,6 +113,7 @@ function tagCheck() {
   $("#tagwarn").textContent = uniq.length ? "Check the tags: " + uniq.slice(0, 3).join("; ") + "." : "";
 }
 
+// --- API calls: X-Echo-VC is the header the server demands on every change (CSRF); 401 goes to the sign-in page ---
 async function api(path, opts = {}) {
   const r = await fetch(path, {...opts, headers: {...(opts.headers || {}), "X-Echo-VC": "1"}});
   if (r.status === 401) { location.href = "login"; throw new Error("Signed out"); }
@@ -121,6 +125,7 @@ $("#signout").onclick = async () => { await fetch("api/logout", {method:"POST", 
 function note(html, cls) { const d = document.createElement("div"); d.className = "note " + cls; d.innerHTML = html; $("#notes").prepend(d); setTimeout(() => d.remove(), 60000); }
 function bad(text, field) { $("#msg").textContent = text; if (field) { $(field).setAttribute("aria-invalid", "true"); $(field).focus(); } }
 
+// --- Voice list and the text / recording switch ---
 async function loadVoices() {
   voices = (await api("api/voices")).filter(v => !v.deleted);
   if (!voices.length) { location.replace("voices.html?first=1"); return; }   // first run: make a voice first
@@ -147,6 +152,7 @@ $("#txtfile").onchange = async e => { const f = e.target.files[0]; if (!f) retur
   $("#text").value = await f.text(); count(); e.target.value = "";
   if ($("#text").value.includes("\uFFFD")) bad("Some letters in that file could not be read (it is not saved as UTF-8). Check the text, or save the file as UTF-8 and open it again."); };
 
+// --- Make audio from text ---
 $("#tf").onsubmit = async e => { $("#text").removeAttribute("aria-invalid");
   e.preventDefault(); $("#msg").textContent = "";
   const text = $("#text").value.trim();
@@ -159,6 +165,7 @@ $("#tf").onsubmit = async e => { $("#text").removeAttribute("aria-invalid");
   } catch (err) { bad(err.message, "#text"); } finally { $("#go").disabled = false; }
 };
 
+// --- Change a recording: XMLHttpRequest, because fetch can't report upload progress ---
 $("#recfile").onchange = () => { const f = $("#recfile").files[0]; $("#recname").textContent = f ? f.name : ""; };
 $("#rf").onsubmit = e => {
   e.preventDefault(); $("#msg").textContent = "";
@@ -186,6 +193,7 @@ $("#try").onclick = async () => {
     tryId = j.id; refresh(); } catch (err) { bad(err.message); $("#try").disabled = false; }
 };
 
+// --- Running jobs: draw the cards, tell the owner when one ends ---
 const KIND = {speak: "Text", convert: "Recording", try: "Sample", transcribe: "Getting a voice ready"};
 function status(j) {
   let s = j.stage || "";
@@ -236,6 +244,7 @@ $("#jobs").onclick = async e => { const id = e.target.dataset?.cancel; if (!id) 
   if (e.target.textContent === "Stop") { e.target.textContent = "Sure? Click again to stop"; return; }   // a long job: ask once
   try { watching.delete(id); await api(`api/jobs/${id}`, {method:"DELETE"}); refresh(); } catch (err) { $("#msg").textContent = err.message; } };
 
+// --- Is the GPU PC online? Then start the timers (they pause while the tab is hidden) ---
 async function workerStatus() {
   if (document.hidden) return;
   try { const s = await api("api/status");

@@ -8,6 +8,7 @@ import json
 import sys
 
 
+# The big libraries are imported after the arguments are read, so a wrong call fails at once.
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", required=True)
@@ -18,6 +19,7 @@ def main() -> int:
     import torch
     from transformers import pipeline
 
+    # Not enough graphics memory: carry on with the processor (slower) instead of failing the voice.
     device = a.device
     try:
         asr = pipeline("automatic-speech-recognition", model=a.model_dir, device=0 if device == "cuda" else -1,
@@ -25,6 +27,7 @@ def main() -> int:
     except torch.cuda.OutOfMemoryError:
         device = "cpu"
         asr = pipeline("automatic-speech-recognition", model=a.model_dir, device=-1, torch_dtype=torch.float32)
+    # Given to the model as samples, not as a path: transformers would otherwise call ffmpeg to open it.
     audio, rate = sf.read(a.input, dtype="float32")
     if audio.ndim > 1:
         audio = audio.mean(axis=1)
@@ -37,6 +40,7 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         sys.exit(main())
+    # The last line of stdout is what the worker shows; the full trace goes to stderr (the log file).
     except Exception as e:
         print(json.dumps({"error": f"{e.__class__.__name__}: {e}"[:400]}), flush=True)
         raise

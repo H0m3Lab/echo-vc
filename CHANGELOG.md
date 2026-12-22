@@ -5,6 +5,9 @@ versions: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Docs
+- Plain-English code comments, section by section (no code changes).
+
 ## [0.3.0] - 2026-12-18
 
 ### Added

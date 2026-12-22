@@ -22,6 +22,7 @@ function Test-Trusted([string]$path) {
   }
   return $true
 }
+# Made with its rules in one step, so there is no moment in which another account could write into it.
 function New-LockedFolder([string]$path) {
   $acl = New-Object System.Security.AccessControl.DirectorySecurity
   $acl.SetAccessRuleProtection($true, $false)
@@ -47,6 +48,7 @@ if ($task) { $account = $task.Principal.UserId; if ($account -notmatch '\\') { $
 New-Item -ItemType Directory -Force "$root\worker", "$root\models", "$root\work", "$root\voices", "$root\tools", "$root\engines", "$root\data" | Out-Null
 $log = "$root\setup.log"
 function Log($m) { "$(Get-Date -Format s) $m" | Tee-Object -FilePath $log -Append }
+# pip writes warnings to stderr, so only its exit code decides whether it failed.
 function Invoke-Pip($py) {
   $ErrorActionPreference = 'Continue'
   & $py -m pip -q @args 2>&1 | Out-File -Append $log
