@@ -5,6 +5,17 @@ versions: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-22
+
+### Fixed
+- Run again made every part anew. It now keeps the old job's seed and voice model, so a long text that failed near its end
+  goes on from the parts already made. For a different take, use the Create page.
+- A paragraph with only a word in brackets that is no tag, such as `[Music]` or `[Chapter 2]`, was left out without a word.
+  It is read aloud, as the README says.
+- When the server could not be told that a file was saved, the job was made again and a second copy ("(2)") was saved. The
+  worker now remembers saved files until the server knows. **Update the worker too** (`worker\worker.py`, then
+  `deploy\restart.ps1`).
+
 ## [0.3.1] - 2026-12-22
 
 ### Security

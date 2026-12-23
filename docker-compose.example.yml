@@ -2,7 +2,7 @@
 services:
   echo-vc:
     build: .
-    image: echo-vc:0.3.1
+    image: echo-vc:0.3.2
     container_name: echo-vc
     restart: unless-stopped
     # The container can change nothing but /data, and holds no special rights

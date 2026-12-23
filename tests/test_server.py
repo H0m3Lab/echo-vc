@@ -121,6 +121,12 @@ for n in range(s.MAX_ATTEMPTS):   # now lost leases without progress
 check("lost leases without progress: fails after MAX_ATTEMPTS", s.jobs[SJ["id"]]["status"] == "failed")
 r = c.post(f"/api/jobs/{SJ['id']}/rerun", headers=H)
 check("Run again makes a new speak job with the same text", r.status_code == 200 and r.json()["chars"] == SJ["chars"])
+s.jobs[SJ["id"]]["best_done"], _bd = 0, s.jobs[SJ["id"]]["best_done"]
+_r0 = c.post(f"/api/jobs/{SJ['id']}/rerun", headers=H).json()["id"]
+check("Run again with nothing made yet: the worker picks the model", _bd > 0 and s.jobs[_r0]["model"] is None and c.delete(f"/api/jobs/{_r0}", headers=H).status_code == 200)
+s.jobs[SJ["id"]]["best_done"] = _bd
+check("Run again keeps seed and model, so finished parts are reused", r.json()["id"] != SJ["id"] and all(
+      s.jobs[r.json()["id"]][k] == s.jobs[SJ["id"]][k] for k in ("seed", "model")) and s.jobs[SJ["id"]]["model"] == "qwen3-tts-1.7b")
 job = c.post("/api/worker/next", headers=W).json()["job"]
 c.post(f"/api/worker/jobs/{job['id']}/result", data={"attempt": job["attempt"], "saved": "Echo-VC/My voice - First.mp3", "seconds": "61.2", "model": "qwen3-tts-1.7b"}, headers=W)
 check("done with file name + seconds", s.jobs[job["id"]]["status"] == "done" and s.jobs[job["id"]]["seconds"] == 61.2)
@@ -336,6 +342,10 @@ check("tags switch mood, are not read, never mix in a piece", [(x["mood"], x["te
 check("a mood ends at the paragraph end", chunker.chunk("[excited] A!\n\nB.")[1]["mood"] == "calm")
 check("aliases + unknown tags", chunker.moods_used(chunker.chunk("[Questions] Why? [storytelling] Once. [emphasis] Now!")) == ["preaching", "question", "story"]
       and chunker.unknown_tags("[exited] x [calm] [sic]") == ["[exited]", "[sic]"])
+check("a paragraph of only unknown brackets is read, not lost",
+      [x["text"] for x in chunker.chunk("One.\n\n[Music]\n\n[Chapter 2]\n\nTwo.")] == ["One.", "[Music]", "[Chapter 2]", "Two."])
+check("a paragraph of only a pause is still silence, not a piece", [(x["text"], x.get("gap")) for x in
+      chunker.chunk("One.\n\n[pause 3s]\n\n[excited]\n\nTwo.")] == [("One.", 3.0), ("Two.", None)])
 check("pieces with a tag only -> nothing", chunker.chunk("[excited]") == [] and all("mood" in x for x in ch))
 pc = chunker.chunk("One. [pause 2s] Two. [Pause 1.5 s] Three. [pause] Four. [breath] Five. [excited] Wow! [breath] Yes.")
 check("[pause Ns] / [pause] / [breath] add silence, not read, mood kept",

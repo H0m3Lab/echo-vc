@@ -51,7 +51,7 @@ except ImportError:   # tests import this file from the repository root
     import chunker
 
 # --- Settings: read from the environment here and nowhere else ---
-VERSION = "0.3.1"
+VERSION = "0.3.2"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("ECHO_VC_DATA", "/data"))
 JOBS, VOICES, TRASH, TMP = DATA / "jobs", DATA / "voices", DATA / "trash", DATA / "tmp"
@@ -1441,8 +1441,9 @@ def get_job(jid: str) -> dict:
     return jobs[jid]
 
 
-# Speak: a new job from the kept text. Convert: the same job again, possible only while its recording is still here.
-# Proven: tests/test_server.py "Run again makes a new speak job with the same text", "Run again on failed convert".
+# Speak: a new job from the kept text, with the old job's seed and voice model, so the parts already made are reused and
+# the rest sounds the same. A fresh take is made on the Create page. Convert: the same job again, possible only while its recording is still here.
+# Proven: tests/test_server.py "Run again makes a new speak job with the same text", "Run again keeps seed and model", "Run again on failed convert".
 @app.post("/api/jobs/{jid}/rerun")
 def rerun(jid: str):
     job = get_job(jid)
@@ -1457,8 +1458,11 @@ def rerun(jid: str):
             raise HTTPException(410, "The text of this job is no longer kept.")
         text = (d / "text.txt").read_text(encoding="utf-8")
         chunks = chunker.chunk(text)
+        same = {"seed": job["seed"]} if isinstance(job.get("seed"), int) else {}
+        if same and int(job.get("best_done") or 0) > 0:   # nothing made yet: the worker may pick another model that fits
+            same["model"] = job.get("model")
         return public_job(new_job("speak", v, title=job["title"], fmt=job["format"], chunks=chunks, text=text,
-                                  extra={"named": bool(job.get("named")), "voices": mood_hashes(v, chunks)}))
+                                  extra={"named": bool(job.get("named")), "voices": mood_hashes(v, chunks), **same}))
     if not (d / "input.wav").exists():
         raise HTTPException(410, "The recording was removed after the job finished. Upload it again.")
     with lock:   # a failed Convert: same job again (its recording is still here)

@@ -81,6 +81,24 @@ got = w.already_saved(wd)
 check("saved marker found, only known fields", got and got[0].name == f.name and set(got[1]) == {"model", "seconds"})
 (wd / "saved.json").write_text('{"name": "..\\..\\outside.mp3"}', encoding="utf-8")
 check("saved marker can't point outside the save folder", w.already_saved(wd) is None)
+import requests, shutil
+class Answer:
+    def __init__(self, code): self.status_code = code
+    def raise_for_status(self):
+        if self.status_code >= 400: raise requests.HTTPError(str(self.status_code))
+shutil.rmtree(w.WORK, ignore_errors=True)
+_keep, _sent, _code = (w.api, w.time.sleep), [], [502]
+w.api = lambda m, p, **k: _sent.append((p, k["data"])) or Answer(_code[0])
+w.time.sleep = lambda n: None
+wd = w.WORK / ("e" * 32); wd.mkdir(parents=True)
+w.mark_saved(wd, f, {"model": "m", "seconds": "1.0"}, 3)
+w.run_job({"id": "e" * 32, "kind": "speak", "attempt": 3, "format": "mp3"})
+check("lost report: tried 3 times, never as failed, marker stays", len(_sent) == 3 and all(p.endswith("/result") for p, _ in _sent) and (wd / "saved.json").exists())
+_sent.clear(); w.resend_reports()
+check("lost report: one try before each question for work", len(_sent) == 1 and wd.exists())
+_code[0] = 200; _sent.clear(); w.resend_reports()
+check("lost report arrives: same attempt and file name, folder gone", _sent[0][1]["attempt"] == 3 and _sent[0][1]["saved"].endswith(f.name) and not wd.exists())
+w.api, w.time.sleep = _keep
 check("own file name used as is (made Windows-safe)", w.file_name({"named": True, "title": "Sermon: summary?", "voice_name": "V"}, "mp3") == "Sermon summary.mp3")
 check("no own name: voice - title - time", w.file_name({"title": "Hello", "voice_name": "V"}, "mp3").startswith("V - Hello 20"))
 # stuck restarts: progress in between gives a fresh set of tries (a long narration with a few hangs never fails)

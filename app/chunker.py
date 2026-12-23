@@ -152,7 +152,8 @@ def chunk(text: str, limit: int = MAX_CHARS) -> list[dict]:
     out: list[dict] = []
     for par in (p for p in pars if p):
         before = len(out)
-        if out and not TAG.sub("", par).strip():   # a paragraph that is only "[pause 3s]": silence after the last piece
+        # a paragraph that is only "[pause 3s]": silence after the last piece. "[Music]" is no tag of ours: read aloud
+        if out and not mood_parts(par):
             for _, _, g in mood_parts("x " + par):
                 out[-1]["gap"] = round(min(MAX_GAP, out[-1].get("gap", 0) + g), 2)
             continue

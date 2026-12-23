@@ -577,19 +577,22 @@ def run_vc(job: dict, d: Path, ref: Path) -> Path:
 # ---------- one job ----------
 # Tells the server the job is done, three tries. It never raises: the file is already saved, and saved.json stops a
 # second copy when the job is handed out again.
-def report(job: dict, **data) -> None:
-    for n in range(3):
+# False = the server could not be told: the work folder must stay, resend_reports() tries again later.
+def report(job: dict, tries: int = 3, **data) -> bool:
+    for n in range(tries):
         try:
             r = api("POST", f"/api/worker/jobs/{job['id']}/result", data={"attempt": job["attempt"], **data})
             if r.status_code in (404, 409):
                 log(f"{job['id']} finished but the server no longer holds this attempt")
-                return
+                return True
             r.raise_for_status()
-            return
+            return True
         except requests.RequestException as e:
-            log(f"{job['id']} result report failed ({e}), try {n + 1} of 3")
-            time.sleep(10 * (n + 1))
-    log(f"{job['id']}: the server could not be told; it will hand the job out again")
+            log(f"{job['id']} result report failed ({e}), try {n + 1} of {tries}")
+            if n + 1 < tries:
+                time.sleep(10 * (n + 1))
+    log(f"{job['id']}: the server could not be told yet")
+    return False
 
 
 def send(job: dict, what: str, data, ctype: str, size: int | None = None) -> None:
@@ -602,10 +605,10 @@ def send(job: dict, what: str, data, ctype: str, size: int | None = None) -> Non
     r.raise_for_status()
 
 
-def mark_saved(d: Path, saved: Path, extra: dict) -> None:
+def mark_saved(d: Path, saved: Path, extra: dict, attempt: int = 0) -> None:
     """Remember in the work folder that the file is in MyDrive, so a re-claim (lost result report) only reports it."""
     try:
-        (d / "saved.json").write_text(json.dumps({"name": saved.name, "extra": extra}), encoding="utf-8")
+        (d / "saved.json").write_text(json.dumps({"name": saved.name, "extra": extra, "attempt": attempt}), encoding="utf-8")
     except OSError as e:
         log(f"could not write the saved marker: {e}")
 
@@ -621,6 +624,20 @@ def already_saved(d: Path) -> tuple[Path, dict] | None:
     except (OSError, ValueError, KeyError, TypeError):
         pass
     return None
+
+
+def resend_reports() -> None:
+    """Before every question for work: files that are saved but whose report never arrived. The page shows them as done
+    as soon as the server is back, and no second copy is made. Proven: tests/test_worker.py "lost report ..."."""
+    for marker in WORK.glob("*/saved.json"):
+        d = marker.parent
+        done = already_saved(d) if ID.match(d.name) else None
+        try:
+            attempt = int(json.loads(marker.read_text(encoding="utf-8"))["attempt"])
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        if done and report({"id": d.name, "attempt": attempt}, tries=1, saved=f"{SAVE_DIR.name}/{done[0].name}", **done[1]):
+            shutil.rmtree(d, ignore_errors=True)
 
 
 # Written into the comment tag of every file, so the audio always says it is AI-generated.
@@ -642,15 +659,15 @@ def run_job(job: dict) -> None:
     d.mkdir(parents=True, exist_ok=True)
     for f in d.glob("*.part"):
         f.unlink(missing_ok=True)
-    saved = None
+    saved, told = None, True
     try:
         kind = job["kind"]
         done_before = already_saved(d)
         if done_before and kind in ("speak", "convert"):   # saved last time, but the server never heard: just tell it
             saved, extra = done_before
-            report(job, saved=f"{SAVE_DIR.name}/{saved.name}", **extra)
-            log(f"{jid}: already saved as {saved.name}; reported again")
-            shutil.rmtree(d, ignore_errors=True)
+            log(f"{jid}: already saved as {saved.name}; reporting it again")
+            if report(job, saved=f"{SAVE_DIR.name}/{saved.name}", **extra):
+                shutil.rmtree(d, ignore_errors=True)
             return
         if kind == "transcribe":
             download(f"/api/worker/jobs/{jid}/input", job, d / "ref.wav", 50 << 20)
@@ -695,9 +712,9 @@ def run_job(job: dict) -> None:
                 enc = d / f"final.{job['format']}"
                 encode(joined, enc, job["format"], label(model))
                 saved = place(file_name(job, job["format"]), enc)
-                mark_saved(d, saved, dict(device=dev, model=model, seconds=f"{wav_seconds(joined):.1f}", uncertain=job.get("uncertain", 0)))
-                report(job, saved=f"{SAVE_DIR.name}/{saved.name}", device=dev, model=model, seconds=f"{wav_seconds(joined):.1f}",
-                       uncertain=job.get("uncertain", 0))
+                mark_saved(d, saved, dict(device=dev, model=model, seconds=f"{wav_seconds(joined):.1f}", uncertain=job.get("uncertain", 0)), job["attempt"])
+                told = report(job, saved=f"{SAVE_DIR.name}/{saved.name}", device=dev, model=model, seconds=f"{wav_seconds(joined):.1f}",
+                              uncertain=job.get("uncertain", 0))
         else:   # convert
             download(f"/api/worker/jobs/{jid}/input", job, d / "input.wav")
             checked_wav(d / "input.wav", INPUT_MAX_SECONDS)
@@ -707,10 +724,11 @@ def run_job(job: dict) -> None:
             enc = d / f"final.{job['format']}"
             encode(out, enc, job["format"], label("seed-vc"))
             saved = place(file_name(job, job["format"]), enc)
-            mark_saved(d, saved, dict(model="seed-vc", seconds=f"{wav_seconds(out):.1f}"))
-            report(job, saved=f"{SAVE_DIR.name}/{saved.name}", model="seed-vc", seconds=f"{wav_seconds(out):.1f}")
+            mark_saved(d, saved, dict(model="seed-vc", seconds=f"{wav_seconds(out):.1f}"), job["attempt"])
+            told = report(job, saved=f"{SAVE_DIR.name}/{saved.name}", model="seed-vc", seconds=f"{wav_seconds(out):.1f}")
         log(f"{jid} done ({kind})" + (f": {saved}" if saved else ""))
-        shutil.rmtree(d, ignore_errors=True)
+        if told:   # else saved.json is still needed
+            shutil.rmtree(d, ignore_errors=True)
     except Lost:
         log(f"{jid}: the server no longer gives us this job; stopped")
         if job.get("app"):
@@ -782,6 +800,7 @@ def main() -> None:
             if time.time() >= next_clean:
                 next_clean = time.time() + 3600
                 clean_work()
+            resend_reports()
             r = api("POST", "/api/worker/next", timeout=30)
             r.raise_for_status()
             body = r.json()
