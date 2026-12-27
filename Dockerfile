@@ -1,6 +1,6 @@
 # Echo-VC server image: Python + ffmpeg (checks and converts uploads). The voice models run on the GPU PC, not here.
 # The base image is fixed by digest; take the new digest when you update (README, "Updating the pinned versions").
-FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
+FROM python:3.12-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg ca-certificates \
  && rm -rf /var/lib/apt/lists/*
 # Exact versions with checksums: a changed package on the index fails the build
