@@ -195,6 +195,14 @@ class Brake(threading.Thread):
                     self.hold()
                     time.sleep(self.PERIOD * (100 - share) / 100)
                     last = time.monotonic()
+        except Exception as e:      # without a brake it would take the whole PC: stop the program instead
+            log(f"the brake failed, so the program is stopped: {type(e).__name__}: {e}")
+            self.p.kill()
+            for x in self.held:
+                try:
+                    x.kill()
+                except Exception:
+                    pass
         finally:
             self.free()
 
@@ -853,6 +861,8 @@ def main() -> None:
         sys.exit("ECHO_VC_URL must be an https:// address and ECHO_VC_WORKER_TOKEN must be set (worker.env).")
     for p in (WORK, MODELS, VOICE_CACHE):
         p.mkdir(parents=True, exist_ok=True)
+    if GPU_SHARE < 100:
+        import psutil  # noqa: F401  (the brake needs it: better no worker than one without its limit)
     job_object()
     log(f"Echo-VC worker on {socket.gethostname()} -> {URL}, GPU free {gpu_free_mb()} MB")
     backoff, next_clean = 5, 0.0

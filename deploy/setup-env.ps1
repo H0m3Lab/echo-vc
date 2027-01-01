@@ -72,7 +72,7 @@ if (-not (Test-Path $tts)) { Log 'creating venv-tts'; & $python -m venv "$root\v
 $pins = Join-Path $PSScriptRoot 'tts-constraints.txt'
 Log 'venv-tts packages'
 Invoke-Pip $tts install -c $pins --upgrade pip
-Invoke-Pip $tts install -c $pins qwen-tts soundfile requests huggingface_hub
+Invoke-Pip $tts install -c $pins qwen-tts soundfile requests huggingface_hub psutil
 # qwen-tts pulls the CPU-only torch from PyPI; put the CUDA build in its place
 Invoke-Pip $tts install --force-reinstall --no-deps torch==2.11.0 torchaudio==2.11.0 --index-url https://download.pytorch.org/whl/cu128
 
