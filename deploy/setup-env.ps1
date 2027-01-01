@@ -2,6 +2,8 @@
 # Makes C:\Echo-VC with two Python environments (venv-tts: Qwen3-TTS + Whisper; venv-vc: Seed-VC), downloads every
 # model at a fixed revision into models\, ffmpeg and Seed-VC by SHA-256, and copies the worker code.
 #Requires -Version 5.1
+# -Python <python.exe>: another Python 3.12; only Administrators may be able to change it.
+param([string]$Python = 'C:\Program Files\Python312\python.exe')
 $ErrorActionPreference = 'Stop'
 if ($PSVersionTable.PSEdition -ne 'Desktop') { throw 'Run this with Windows PowerShell 5.1 (powershell.exe), not pwsh.' }
 $root = 'C:\Echo-VC'
@@ -62,8 +64,7 @@ function Get-Checked($Url, $Sha256, $Name) {
   if ($got -ne $Sha256) { Remove-Item $file; throw "$Name has the wrong checksum ($got), nothing was installed from it" }
   $file
 }
-$python = 'C:\Program Files\Python312\python.exe'
-if (-not (Test-Path $python)) { throw 'Python 3.12 (64-bit, for all users) is needed: C:\Program Files\Python312\python.exe' }
+if (-not (Test-Path $Python)) { throw "Python 3.12 (64-bit, for all users) is needed: $Python" }
 
 # 1. venv-tts: Qwen3-TTS (text in the cloned voice) + transformers Whisper (writes down a reference)
 $tts = "$root\venv-tts\Scripts\python.exe"

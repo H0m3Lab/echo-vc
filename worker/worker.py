@@ -10,7 +10,7 @@ leaves one holding the graphics card.
 
 Settings (environment, from C:\Echo-VC\worker.env via serve-worker.cmd):
   ECHO_VC_URL, ECHO_VC_WORKER_TOKEN, ECHO_VC_SAVE_DIR (e.g. C:\MyDrive\Echo-VC), ECHO_VC_GPU_WAIT_SECONDS,
-  ECHO_VC_KEEP_FAILED_DAYS
+  ECHO_VC_KEEP_FAILED_DAYS, ECHO_VC_GPU_SHARE, ECHO_VC_CPU_FALLBACK
 Only outgoing connections; nothing listens on this PC. Jobs, texts, names and audio from the server are checked before
 use: a server that was taken over must not be able to run or overwrite anything here.
 """
@@ -25,6 +25,7 @@ import shutil
 import socket
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -43,6 +44,10 @@ TOKEN = os.environ.get("ECHO_VC_WORKER_TOKEN", "")
 SAVE_DIR = Path(os.environ.get("ECHO_VC_SAVE_DIR", r"C:\MyDrive\Echo-VC"))
 GPU_WAIT_SECONDS = int(os.environ.get("ECHO_VC_GPU_WAIT_SECONDS", "900"))
 KEEP_FAILED_DAYS = int(os.environ.get("ECHO_VC_KEEP_FAILED_DAYS", "7"))
+# For a PC someone is using: the percent of the time an engine may work (10-100), and 0 = never use the processor instead
+# of the graphics card, wait for the card.
+GPU_SHARE = min(100, max(10, int(os.environ.get("ECHO_VC_GPU_SHARE", "100"))))
+CPU_FALLBACK = os.environ.get("ECHO_VC_CPU_FALLBACK", "1") != "0"
 # Models (folder names under models\, downloaded by setup-env.ps1 at a fixed Hugging Face revision) and the free
 # graphics memory each needs. A job keeps the model it started with (a switch would change the voice mid-way).
 TTS_MODELS = [("qwen3-tts-1.7b", 7000), ("qwen3-tts-0.6b", 4500)]
@@ -141,6 +146,59 @@ def job_object():
     return _job_handle
 
 
+class Brake(threading.Thread):
+    """Keeps a program and everything it started to a share of the time: it is paused and let go a few times a second. share()
+    gives the percent right now: 100 = free, 0 = stands still. What it holds in memory stays. A paused program still ends with the
+    worker, because Windows can end it all the same."""
+    PERIOD = 0.4
+
+    def __init__(self, p, share):
+        super().__init__(daemon=True)
+        self.p, self.share, self.held, self.ran = p, share, [], 0.0
+        self.start()
+
+    def hold(self) -> None:
+        import psutil
+        try:
+            root = psutil.Process(self.p.pid)
+            todo = [root, *root.children(recursive=True)]
+        except psutil.Error:
+            return
+        for x in todo:
+            try:
+                if x not in self.held:
+                    x.suspend()
+                    self.held.append(x)
+            except (psutil.Error, OSError):
+                pass        # it just ended
+
+    def free(self) -> None:
+        import psutil
+        for x in self.held:
+            try:
+                x.resume()
+            except (psutil.Error, OSError):
+                pass
+        self.held = []
+
+    def run(self) -> None:
+        last = time.monotonic()
+        try:
+            while self.p.poll() is None:
+                share = min(100, max(0, self.share()))
+                if share:
+                    self.free()
+                    time.sleep(self.PERIOD * share / 100)
+                    now = time.monotonic()
+                    self.ran, last = self.ran + min(now - last, 2), now      # only time it could work; a sleeping PC doesn't count
+                if share < 100:
+                    self.hold()
+                    time.sleep(self.PERIOD * (100 - share) / 100)
+                    last = time.monotonic()
+        finally:
+            self.free()
+
+
 # Start an engine at low priority and tie it to the job object, or do not start it at all (untested: needs Windows
 # processes and an engine).
 def start_child(args: list[str], out, err, cwd: Path) -> subprocess.Popen:
@@ -156,6 +214,8 @@ def start_child(args: list[str], out, err, cwd: Path) -> subprocess.Popen:
         if not assigned:   # an engine outside the job object could outlive the worker and hold the graphics card
             kill_tree(p)
             raise RuntimeError("could not tie the voice engine to the worker (job object); not started")
+    if GPU_SHARE < 100:
+        Brake(p, lambda: GPU_SHARE)
     return p
 
 
@@ -179,7 +239,8 @@ def gpu_free_mb() -> int:
         out = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"],
                              capture_output=True, text=True, timeout=15, env=child_env()).stdout
         return int(out.strip().splitlines()[0])
-    except Exception:
+    except Exception as e:   # say so in the log: the page would only show "busy", for ever without the processor
+        log(f"could not read the graphics card's free memory (nvidia-smi): {e!r}")
         return 0
 
 
@@ -414,7 +475,7 @@ def pick_tts(job: dict) -> tuple[str, str]:
         for name, need in TTS_MODELS:
             if (fixed is None or name == fixed) and free >= need:
                 return name, "cuda"
-        if time.time() >= deadline and chars <= CPU_MAX_CHARS:
+        if CPU_FALLBACK and time.time() >= deadline and chars <= CPU_MAX_CHARS:
             return fixed or TTS_MODELS[-1][0], "cpu"
         progress(job, "Waiting for the graphics card (it is busy with something else)", waiting=True)
         time.sleep(15)
@@ -424,7 +485,7 @@ def pick_tts(job: dict) -> tuple[str, str]:
 def wait_gpu(job: dict, need: int) -> str:
     deadline = time.time() + GPU_WAIT_SECONDS
     while gpu_free_mb() < need:
-        if time.time() >= deadline:
+        if CPU_FALLBACK and time.time() >= deadline:
             return "cpu"
         progress(job, "Waiting for the graphics card (it is busy with something else)", waiting=True)
         time.sleep(15)
@@ -439,7 +500,7 @@ def watch(job: dict, p: subprocess.Popen, out_file: Path, total: int | None, dev
     child finished a piece beyond those already done when it started."""
     t_last = last_beat = time.time()
     done = first = -1
-    timeout = timeout or PIECE_TIMEOUT["gpu" if device == "cuda" else "cpu"]
+    timeout = (timeout or PIECE_TIMEOUT["gpu" if device == "cuda" else "cpu"]) * 100 / GPU_SHARE
     try:
         while p.poll() is None:
             time.sleep(3)
@@ -546,7 +607,7 @@ def run_vc(job: dict, d: Path, ref: Path) -> Path:
     with out_file.open("w", encoding="utf-8") as out, err_file.open("w", encoding="utf-8", errors="replace") as err:
         p = start_child(args, out, err, SEED_VC)
         # Seed-VC reports no progress, so the only guard against a hang is a limit that grows with the recording.
-        limit = 1800 + seconds * (2 if device == "cuda" else 20)
+        limit = (1800 + seconds * (2 if device == "cuda" else 20)) * 100 / GPU_SHARE
         t0 = time.time()
         last_beat = 0.0
         try:

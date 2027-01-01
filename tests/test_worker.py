@@ -211,5 +211,31 @@ except w.Lost:
     lost = True
 check("send(): a job the server took back -> Lost", lost)
 w.requests.request = _orig
+# --- a PC someone is using: the brake, and no processor fallback ---
+import subprocess as _sp, time as _t
+w.GPU_SHARE, w.CPU_FALLBACK, w.GPU_WAIT_SECONDS = 50, False, 0
+_prog, _sleep, _free = w.progress, w.time.sleep, w.gpu_free_mb
+free = [0] * 50 + [9000]
+w.progress, w.gpu_free_mb = (lambda *a, **k: None), (lambda: free.pop(0))
+w.time.sleep = lambda s: None
+check("no fallback: a busy card is waited for, however long", w.wait_gpu({}, 5000) == "cuda" and not free)
+free = [0] * 50 + [9000]
+check("no fallback: short texts wait too", w.pick_tts({"chunks": [{"text": "Hi."}]}) == ("qwen3-tts-1.7b", "cuda"))
+w.CPU_FALLBACK = True; w.gpu_free_mb = lambda: 0
+check("with fallback (default): the processor after the wait", w.wait_gpu({}, 5000) == "cpu")
+w.progress, w.time.sleep, w.gpu_free_mb = _prog, _sleep, _free
+try:
+    import psutil
+    spin = "import time\nt=time.time()\nwhile time.time()-t<60: pass"
+    p = _sp.Popen([sys.executable, "-c", f"import subprocess,sys;subprocess.run([sys.executable,'-c',{spin!r}])"])
+    _t.sleep(1.5); b = w.Brake(p, lambda: 50); q = psutil.Process(p.pid).children(recursive=True)[-1]
+    c0 = sum(q.cpu_times()[:2]); _t.sleep(4); part = (sum(q.cpu_times()[:2]) - c0) / 4
+    print(f"   measured share: {part:.2f}")
+    check("the brake halves a program and its children", .3 < part < .7)
+    q.kill(); p.kill(); p.wait(5); b.join(3)
+    check("the brake ends with the program", not b.is_alive())
+except ImportError:
+    print("(no psutil here: the brake is not measured)")
+w.GPU_SHARE = 100
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

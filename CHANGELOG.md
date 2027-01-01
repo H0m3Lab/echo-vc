@@ -5,6 +5,12 @@ versions: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- Worker limits for a PC someone is using: `ECHO_VC_GPU_SHARE` (percent of the time the voice engine may work) and
+  `ECHO_VC_CPU_FALLBACK=0` (wait for the graphics card, never use the processor).
+- `setup-env.ps1 -Python <python.exe>`: use a Python 3.12 in another place.
+- The worker log says why the graphics card could not be read.
+
 ## [0.3.2] - 2026-12-22
 
 ### Fixed
