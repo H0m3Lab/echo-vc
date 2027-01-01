@@ -177,7 +177,10 @@ $list | Out-File -Encoding ascii "$root\data\seed-vc-files.sha256"
 $pinned = Join-Path $PSScriptRoot 'seed-vc-files.sha256'
 if (Test-Path $pinned) {
   $want = Get-Content $pinned | Where-Object { $_ -and -not $_.StartsWith('#') }
-  $diff = Compare-Object @($want) @($list)
+  # The contents must be the same. The download site's own revision label (a folder name and refs/main) changes when somebody
+  # edits the model's page, so it is left out; a file that is new, missing or different is still refused.
+  function Get-Contents($lines) { $lines | Where-Object { $_ -notmatch '/refs/main$' } | ForEach-Object { $_ -replace '/snapshots/[0-9a-f]{40}/', '/snapshots/*/' } }
+  $diff = Compare-Object @(Get-Contents $want) @(Get-Contents $list)
   if ($diff) { $diff | Out-File -Append $log; throw "Seed-VC files differ from deploy\seed-vc-files.sha256; see $log" }
   Log 'Seed-VC files match the pinned list'
 } else { Log 'Seed-VC files recorded in data\seed-vc-files.sha256 (no pinned list yet)' }
