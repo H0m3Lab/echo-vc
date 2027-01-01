@@ -98,6 +98,7 @@ def child_env() -> dict:
     env = {k: v for k, v in os.environ.items() if k.upper() in CHILD_ENV_KEYS}
     env.update(HF_HUB_OFFLINE="1", TRANSFORMERS_OFFLINE="1", HF_HOME=str(MODELS / "hf-home"), PYTHONIOENCODING="utf-8",
                TOKENIZERS_PARALLELISM="false")
+    env["NUMBA_CACHE_DIR"] = str(WORK / ".numba-cache")   # the app folder is read-only for the worker: without this Convert hangs
     return env
 
 

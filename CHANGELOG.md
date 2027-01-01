@@ -11,6 +11,9 @@ versions: [Semantic Versioning](https://semver.org/).
 - `setup-env.ps1 -Python <python.exe>`: use a Python 3.12 in another place.
 - The worker log says why the graphics card could not be read.
 
+### Fixed
+- Convert hung for ever once the worker folder was read-only: a sound package could not write its cache.
+
 ## [0.3.2] - 2026-12-22
 
 ### Fixed

@@ -212,6 +212,7 @@ except w.Lost:
 check("send(): a job the server took back -> Lost", lost)
 w.requests.request = _orig
 # --- a PC someone is using: the brake, and no processor fallback ---
+check("the sound packages keep their cache in the work folder (the app folder is read-only)", w.child_env()["NUMBA_CACHE_DIR"].startswith(str(w.WORK)))
 import subprocess as _sp, time as _t
 w.GPU_SHARE, w.CPU_FALLBACK, w.GPU_WAIT_SECONDS = 50, False, 0
 _prog, _sleep, _free = w.progress, w.time.sleep, w.gpu_free_mb
