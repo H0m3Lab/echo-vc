@@ -5,6 +5,8 @@ versions: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.3] - 2027-01-01
+
 ### Added
 - Worker limits for a PC someone is using: `ECHO_VC_GPU_SHARE` (percent of the time the voice engine may work) and
   `ECHO_VC_CPU_FALLBACK=0` (wait for the graphics card, never use the processor).
