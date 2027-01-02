@@ -473,13 +473,24 @@ def encode(src: Path, dest: Path, fmt: str, label: str, normalize: bool = True, 
         raise RuntimeError("making the final audio file failed: " + ((p.stderr or "").strip().splitlines() or ["?"])[-1][:200])
 
 
+# Reads the header itself: Python's wave module refuses the floating-point WAV that Seed-VC writes.
+# Proven: tests/test_worker.py "length of a floating-point WAV".
 def wav_seconds(path: Path) -> float:
     try:
-        import wave
-        with wave.open(str(path)) as w:
-            return w.getnframes() / float(w.getframerate())
-    except Exception:
-        return 0.0
+        with path.open("rb") as fh:
+            fh.seek(12)
+            rate = 0
+            while len(head := fh.read(8)) == 8:
+                size = int.from_bytes(head[4:], "little")
+                if head[:4] == b"fmt ":
+                    rate = int.from_bytes(fh.read(size + size % 2)[8:12], "little")      # bytes per second
+                elif head[:4] == b"data":
+                    return min(size, path.stat().st_size - fh.tell()) / rate
+                else:
+                    fh.seek(size + size % 2, 1)
+    except (OSError, ZeroDivisionError):
+        pass
+    return 0.0
 
 
 # ---------- picking a model ----------

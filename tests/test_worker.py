@@ -33,6 +33,11 @@ if os.name != "nt":
     w.SAVE_DIR = Path("."); check("a deleted save folder is noticed", w.save_folder_gone())
     w.SAVE_DIR = gone; check("a save folder that is there is fine", not w.save_folder_gone())
     os.chdir(here); w.SAVE_DIR = save
+import struct
+fl = Path(tempfile.mkdtemp()) / "f.wav"; body = b"\0" * 4 * 22050 * 3
+fl.write_bytes(b"RIFF" + struct.pack("<I", 50 + len(body)) + b"WAVEfmt " + struct.pack("<IHHIIHHH", 18, 3, 1, 22050, 88200, 4, 32, 0) + b"fact" + struct.pack("<II", 4, 66150) + b"data" + struct.pack("<I", len(body)) + body)
+check("length of a floating-point WAV", w.wav_seconds(fl) == 3.0)
+fl.write_bytes(b"RIFF"); check("length of a broken WAV is 0", w.wav_seconds(fl) == 0.0)
 check("second save gets (2)", d1.name == "Same.mp3" and d2.name == "Same (2).mp3" and d1.read_bytes() == src.read_bytes())
 check("no partial files left", not list(Path(SAVE).glob(".*partial")))
 try:
