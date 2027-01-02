@@ -67,6 +67,7 @@ worker/worker.py          GPU worker loop (claim, engines, encode, save, report,
 worker/tts_engine.py      child: Qwen3-TTS pieces + join; quality check per piece
 worker/stt_engine.py      child: Whisper writes down a reference
 worker/vc_engine.py       child: runs Seed-VC's inference.py
+deploy/setup-linux.sh     worker on Linux: everything in one (packages, account, systemd service; run again to update)
 deploy/                   worker PC: setup-env.ps1, install-task.ps1, lock-folder.ps1, restart.ps1, serve-worker.cmd,
                           tts-constraints.txt / vc-constraints.txt (exact versions), worker.env.example
 docs/reading-script.md    what to read aloud when recording a voice

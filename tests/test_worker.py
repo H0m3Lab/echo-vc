@@ -27,6 +27,12 @@ src = Path(ROOT) / "a.mp3"
 src.write_bytes(b"ID3" + b"x" * 1000)
 d1 = w.place("Same.mp3", src)
 d2 = w.place("Same.mp3", src)
+if os.name != "nt":
+    check("the sync app (somebody else) can read a saved file", d1.stat().st_mode & 0o044 == 0o044)
+    save, here = w.SAVE_DIR, os.getcwd(); gone = Path(tempfile.mkdtemp()) / "gone"; gone.mkdir(); os.chdir(gone); gone.rmdir(); gone.mkdir()
+    w.SAVE_DIR = Path("."); check("a deleted save folder is noticed", w.save_folder_gone())
+    w.SAVE_DIR = gone; check("a save folder that is there is fine", not w.save_folder_gone())
+    os.chdir(here); w.SAVE_DIR = save
 check("second save gets (2)", d1.name == "Same.mp3" and d2.name == "Same (2).mp3" and d1.read_bytes() == src.read_bytes())
 check("no partial files left", not list(Path(SAVE).glob(".*partial")))
 try:

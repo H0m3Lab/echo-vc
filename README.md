@@ -83,6 +83,15 @@ notepad C:\Echo-VC\worker.env      # from worker.env.example: ECHO_VC_URL + ECHO
 .\restart.ps1                      # after updates (stops only Echo-VC's own processes)
 ```
 
+### GPU worker (Linux with systemd)
+
+`sudo bash deploy/setup-linux.sh --url https://voice.example.org --save-dir /home/me/MyDrive/Echo-VC` (`--dir` picks the program
+folder, default `/opt/echo-vc`; it must belong to root). It asks for the worker token, brings its own Python 3.12 with the same package
+versions and voice models, checks the graphics card and starts the service `echo-vc-worker` (log: `journalctl -u echo-vc-worker`). The service runs
+under its own low-rights account: it can add files to the save folder, can't change or delete the files of others there, and can't see
+anything else next to it. Settings from `worker.env.example` go into `extra.env` in the program folder. Update: run it again from
+the new version.
+
 ## Settings
 
 | Variable | Default | Meaning |

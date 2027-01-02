@@ -35,13 +35,14 @@ import requests
 HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("ECHO_VC_ROOT", HERE.parent))
 WORK, MODELS, VOICE_CACHE = ROOT / "work", ROOT / "models", ROOT / "voices"
-TTS_PY = ROOT / "venv-tts" / "Scripts" / "python.exe"
-VC_PY = ROOT / "venv-vc" / "Scripts" / "python.exe"
+PY = ("Scripts", "python.exe") if os.name == "nt" else ("bin", "python")
+TTS_PY = ROOT.joinpath("venv-tts", *PY)
+VC_PY = ROOT.joinpath("venv-vc", *PY)
 SEED_VC = ROOT / "engines" / "seed-vc"
 FFMPEG = str(ROOT / "tools" / "ffmpeg.exe") if (ROOT / "tools" / "ffmpeg.exe").exists() else "ffmpeg"
 URL = os.environ.get("ECHO_VC_URL", "").rstrip("/")
 TOKEN = os.environ.get("ECHO_VC_WORKER_TOKEN", "")
-SAVE_DIR = Path(os.environ.get("ECHO_VC_SAVE_DIR", r"C:\MyDrive\Echo-VC"))
+SAVE_DIR = Path(os.environ.get("ECHO_VC_SAVE_DIR", r"C:\MyDrive\Echo-VC" if os.name == "nt" else str(ROOT / "save" / "Echo-VC")))
 GPU_WAIT_SECONDS = int(os.environ.get("ECHO_VC_GPU_WAIT_SECONDS", "900"))
 KEEP_FAILED_DAYS = int(os.environ.get("ECHO_VC_KEEP_FAILED_DAYS", "7"))
 # For a PC someone is using: the percent of the time an engine may work (10-100), and 0 = never use the processor instead
@@ -86,7 +87,7 @@ def api(method: str, path: str, **kw) -> requests.Response:
 
 
 # --- What the engines get to see ---
-CHILD_ENV_KEYS = ("PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "TEMP", "TMP", "HOME", "USERPROFILE",
+CHILD_ENV_KEYS = ("PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "SYSTEMDRIVE", "COMSPEC", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE",
                   "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "APPDATA", "PROGRAMDATA", "ALLUSERSPROFILE", "PROGRAMFILES",
                   "PROGRAMFILES(X86)", "PROGRAMW6432", "COMMONPROGRAMFILES", "COMMONPROGRAMW6432", "NUMBER_OF_PROCESSORS",
                   "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL", "OS", "USERNAME", "COMPUTERNAME", "TZ")
@@ -414,6 +415,15 @@ def hide(path: Path) -> None:
             pass
 
 
+def save_folder_gone() -> bool:
+    """Linux: the service holds on to the save folder. True when the sync app deleted and made it again: nothing
+    can be saved into the deleted one any more. Proven: tests/test_worker.py "a deleted save folder is noticed"."""
+    try:
+        return os.name != "nt" and SAVE_DIR.is_dir() and SAVE_DIR.stat().st_nlink == 0
+    except OSError:
+        return False
+
+
 # Proven: tests/test_worker.py "second save gets (2)", "no partial files left", "a name with path parts can't leave the
 # save folder".
 def place(name: str, src: Path) -> Path:
@@ -429,7 +439,7 @@ def place(name: str, src: Path) -> Path:
         if dest.exists():
             continue
         tmp = SAVE_DIR / f".{dest.name}.{secrets.token_hex(4)}.echo-vc-partial"
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)   # on Linux the sync app runs as somebody else and must read it
         try:
             hide(tmp)
             with os.fdopen(fd, "wb") as out, src.open("rb") as inp:
@@ -868,6 +878,8 @@ def main() -> None:
     log(f"Echo-VC worker on {socket.gethostname()} -> {URL}, GPU free {gpu_free_mb()} MB")
     backoff, next_clean = 5, 0.0
     while True:
+        if save_folder_gone():
+            sys.exit("The save folder was deleted and made again: starting over with the new one.")    # systemd restarts the worker
         try:
             if time.time() >= next_clean:
                 next_clean = time.time() + 3600

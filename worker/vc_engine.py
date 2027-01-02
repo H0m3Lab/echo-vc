@@ -31,6 +31,10 @@ def main() -> int:
                 "--diffusion-steps", str(a.steps), "--length-adjust", "1.0", "--inference-cfg-rate", "0.7",
                 "--f0-condition", "False", "--auto-f0-adjust", "False", "--semi-tone-shift", "0",
                 "--fp16", "True" if a.device == "cuda" else "False"]
+    if sys.platform != "win32":     # torchaudio's first choice on Linux (sox) crashes while saving; Windows uses soundfile anyway
+        import functools
+        import torchaudio
+        torchaudio.save = functools.partial(torchaudio.save, backend="soundfile")
     runpy.run_path(str(root / "inference.py"), run_name="__main__")
     # Seed-VC picks its own file name, so take the newest WAV in the output folder (the worker empties it first).
     outs = sorted(Path(a.output).glob("*.wav"), key=lambda p: p.stat().st_mtime)

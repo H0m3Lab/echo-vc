@@ -5,6 +5,11 @@ versions: [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.4] - 2027-01-02
+
+### Added
+- GPU worker on Linux: `deploy/setup-linux.sh` installs it as a systemd service under its own low-rights account.
+
 ## [0.3.3] - 2027-01-01
 
 ### Added

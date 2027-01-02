@@ -51,7 +51,7 @@ except ImportError:   # tests import this file from the repository root
     import chunker
 
 # --- Settings: read from the environment here and nowhere else ---
-VERSION = "0.3.3"
+VERSION = "0.3.4"
 APP_DIR = Path(__file__).resolve().parent
 DATA = Path(os.environ.get("ECHO_VC_DATA", "/data"))
 JOBS, VOICES, TRASH, TMP = DATA / "jobs", DATA / "voices", DATA / "trash", DATA / "tmp"
